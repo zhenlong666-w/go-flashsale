@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"flashsale/internal/order"
@@ -19,6 +20,21 @@ func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read
 			return
 		}
 		c.JSON(http.StatusOK, rows)
+	})
+	api.POST("/checkout/orders/:id/receive", write, limit, func(c *gin.Context) {
+		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+		if err != nil || id == 0 {
+			fail(c, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		result, err := service.Receive(ctx, c.GetUint64(visitorBuyerKey), id)
+		if err != nil {
+			handleError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, result)
 	})
 	api.POST("/checkout/orders", write, limit, admit, func(c *gin.Context) {
 		keys := c.Request.Header.Values("Idempotency-Key")

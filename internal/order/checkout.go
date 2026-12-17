@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	ErrCheckoutSKU  = errors.New("SKU is not a regular storefront product")
-	ErrPriceChanged = errors.New("catalog price changed")
+	ErrCheckoutSKU        = errors.New("SKU is not a regular storefront product")
+	ErrPriceChanged       = errors.New("catalog price changed")
+	ErrCheckoutNotShipped = errors.New("checkout order not shipped")
 )
 
 type CartLine struct {
@@ -25,9 +26,20 @@ type CheckoutItem struct {
 	UnitPriceCents uint32 `json:"unit_price_cents"`
 }
 
+type CheckoutStatus string
+
+const (
+	CheckoutPendingShipment CheckoutStatus = "pending_shipment"
+	CheckoutShipped         CheckoutStatus = "shipped"
+	CheckoutReceived        CheckoutStatus = "received"
+)
+
 type CheckoutOrder struct {
 	ID         uint64         `json:"id"`
 	CreatedAt  time.Time      `json:"created_at"`
+	Status     CheckoutStatus `json:"status"`
+	ShippedAt  *time.Time     `json:"shipped_at,omitempty"`
+	ReceivedAt *time.Time     `json:"received_at,omitempty"`
 	TotalCents uint64         `json:"total_cents"`
 	Items      []CheckoutItem `json:"items" gorm:"-"`
 }
@@ -35,6 +47,7 @@ type CheckoutOrder struct {
 type CheckoutRepository interface {
 	Checkout(context.Context, uint64, []CartLine, Idempotency) (CheckoutOrder, bool, error)
 	RecentCheckouts(context.Context, uint64, int) ([]CheckoutOrder, error)
+	ReceiveCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 }
 
 type CheckoutService struct{ repo CheckoutRepository }
@@ -64,4 +77,11 @@ func (s *CheckoutService) Recent(ctx context.Context, buyerID uint64) ([]Checkou
 		return nil, ErrInvalidOrder
 	}
 	return s.repo.RecentCheckouts(ctx, buyerID, 30)
+}
+
+func (s *CheckoutService) Receive(ctx context.Context, buyerID, id uint64) (CheckoutOrder, error) {
+	if buyerID == 0 || id == 0 {
+		return CheckoutOrder{}, ErrInvalidOrder
+	}
+	return s.repo.ReceiveCheckout(ctx, buyerID, id)
 }

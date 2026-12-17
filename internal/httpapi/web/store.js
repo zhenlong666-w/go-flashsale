@@ -32,6 +32,7 @@ const errors = {
   merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
   merchant_product_not_found: '该商品不属于当前店铺。',
   price_changed: '商品价格已变化，请核对刷新后的金额，再提交。',
+  checkout_not_shipped: '商品还在备货，发货后才能确认收货。',
   checkout_sku_unavailable: '该商品已不可普通结算，请将其从购物车移除。',
   invalid_request: '请检查商品资料、金额、库存和活动时间。',
   merchant_role_required: '请使用商户账号访问商户中心。',
@@ -597,27 +598,66 @@ async function checkout() {
     renderCart();
   }
 }
-async function refreshCheckouts() {
+const checkoutStatuses = {
+  pending_shipment: ['待发货', '演示订单将在约 15 秒后自动发货。'],
+  shipped: ['待收货', '演示商品已发货，可确认收货。'],
+  received: ['已完成', '已确认收货。'],
+};
+let renderedCheckouts = '';
+async function receiveCheckout(id, button) {
+  if (!onOrders() || !canCart() || ui.busy) return;
+  const activeScope = scope();
+  const feedback = $('checkout-feedback');
+  busy(true);
+  button.disabled = true;
+  feedback.textContent = '';
+  try {
+    await api(`/checkout/orders/${encodeURIComponent(id)}/receive`, { method: 'POST', identity: ui.scope });
+    if (activeScope !== scope()) return;
+    feedback.textContent = `普通订单 #${id} 已确认收货。`;
+    await refreshCheckouts();
+  } catch (err) {
+    if (activeScope === scope() && !sessionChanged(err)) feedback.textContent = message(err);
+  } finally {
+    button.disabled = false;
+    busy(false);
+  }
+}
+async function refreshCheckouts({ quiet = false } = {}) {
   if (!canCart()) return;
   const activeScope = scope();
   const indicator = $('checkout-order-info');
   const revision = (ui.revisions.checkout || 0) + 1;
   ui.revisions.checkout = revision;
   const current = () => activeScope === scope() && revision === ui.revisions.checkout;
-  indicator.textContent = '正在读取普通订单…';
+  if (!quiet && !renderedCheckouts) indicator.textContent = '正在读取普通订单…';
   try {
     const { data } = await api('/checkout/orders', { identity: ui.scope });
     if (!current()) return;
-    $('checkout-order-list').replaceChildren(...data.map((o) => {
-      const row = element('article', 'order-card');
-      const details = element('div');
-      details.append(element('p', 'small muted', `普通订单 #${o.id} · ${new Date(o.created_at).toLocaleString('zh-CN')}`));
-      details.append(element('h2', '', o.items.map((i) => `${i.name} × ${i.quantity}（${price.format(i.unit_price_cents / 100)}/件）`).join('、')));
-      const amount = element('div', 'order-actions');
-      amount.append(element('span', 'tag', '已成交（模拟）'), element('strong', 'price', price.format(o.total_cents / 100)));
-      row.append(details, amount);
-      return row;
-    }));
+    const snapshot = JSON.stringify(data);
+    if (snapshot !== renderedCheckouts) {
+      $('checkout-order-list').replaceChildren(...data.map((o) => {
+        const row = element('article', 'order-card');
+        const details = element('div');
+        const [label, hint] = checkoutStatuses[o.status] ?? ['状态未知', '请稍后重试。'];
+        details.append(element('p', 'small muted', `普通订单 #${o.id} · ${new Date(o.created_at).toLocaleString('zh-CN')}`));
+        details.append(element('h2', '', o.items.map((i) => `${i.name} × ${i.quantity}（${price.format(i.unit_price_cents / 100)}/件）`).join('、')));
+        const progressedAt = o.received_at ?? o.shipped_at;
+        details.append(element('p', 'small muted', progressedAt ? `${hint} ${new Date(progressedAt).toLocaleString('zh-CN')}` : hint));
+        const amount = element('div', 'order-actions');
+        amount.append(element('span', 'tag', label), element('strong', 'price', price.format(o.total_cents / 100)));
+        if (o.status === 'shipped') {
+          const button = element('button', 'button primary', '确认收货');
+          button.type = 'button';
+          button.setAttribute('aria-label', `确认收货：普通订单 #${o.id}`);
+          button.addEventListener('click', () => receiveCheckout(o.id, button));
+          amount.append(button);
+        }
+        row.append(details, amount);
+        return row;
+      }));
+      renderedCheckouts = snapshot;
+    }
     indicator.textContent = data.length ? '' : '还没有普通订单。';
   } catch (err) {
     if (current() && !sessionChanged(err)) indicator.textContent = '读取普通订单失败。 ' + message(err);
@@ -714,8 +754,10 @@ async function initializeSession({ landing = false } = {}) {
   if ($('round-dialog').open) $('round-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();
+  renderedCheckouts = '';
   $('checkout-order-list').replaceChildren();
   $('checkout-order-info').textContent = '';
+  $('checkout-feedback').textContent = '';
   $('cart-info').textContent = '';
   clearOrders(); updateAccount();
   $('session-retry').hidden = true;
@@ -833,5 +875,5 @@ setInterval(tick, 1000);
 setInterval(() => {
   if (document.hidden || ui.busy) return;
   refresh('products');
-  if (onOrders()) refresh('orders');
+  if (onOrders()) { refresh('orders'); refreshCheckouts({ quiet: true }); }
 }, 5000);

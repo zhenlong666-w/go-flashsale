@@ -45,11 +45,13 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 
 ## 体验普通商品购物车
 
-打开 [本机 HTTPS 演练版](https://localhost:18443/) → 筛选「普通商品」→ 将织面桌垫和铝合金支架加入购物车 → 修改数量 → 提交模拟订单。订单中心分开显示普通订单和秒杀订单。访客或已登录用户都能下单，商户不能用同一身份下单；不收款、不发货。购物车保存在当前标签页，刷新可以恢复，不跨设备同步。HTTP 开发模式没有带会话的普通结算入口。
+打开 [本机 HTTPS 演练版](https://localhost:18443/) → 筛选「普通商品」→ 将织面桌垫和铝合金支架加入购物车 → 修改数量 → 提交模拟订单。在「我的订单 → 普通订单」可看到「待发货」；订单满 15 秒后 Go 后台自动模拟发货，页面每 5 秒刷新。变为「待收货」后点「确认收货」，即可看到「已完成」。秒杀订单继续走单独的抢购和确认流程。访客或已登录用户都能下单，商户不能用同一身份下单；不收款、不做真实配送。购物车保存在当前标签页，刷新可以恢复，不跨设备同步。HTTP 开发模式没有带会话的普通结算入口。
 
 - `POST /checkout/orders`：从会话确定买家，必填 `Idempotency-Key`；请求只接收 `items`（每项 `sku_id`、`quantity`、`expected_price_cents`）。最多 20 种，每种最多 10 件，不接受重复 SKU。预期价格只用于发现调价，真实单价来自锁定的商品记录。
 - `GET /checkout/orders`：读取自己的最近 30 笔普通订单；商品名、单价和合计均取订单快照，而不是当前商品价格。
-- 首次成功 `201`，同买家、同键、同内容重试 `200`；不同内容冲突、价格变化、缺货都返回 `409` 和可区分的错误码。缺货或改价会整笔回滚。网络结果不明时，购物车保留原请求重试，不换键。
+- `POST /checkout/orders/:id/receive`：仅下单身份可在发货后确认收货；重试保留第一次签收时间，其他买家访问返回 `404`。签收不改库存、金额或商品快照。
+- 首次成功 `201`，同买家、同键、同内容重试 `200`（返回原明细和当前履约状态）；不同内容冲突、价格变化、缺货都返回 `409` 和可区分的错误码。缺货或改价会整笔回滚。网络结果不明时，购物车保留原请求重试，不换键。
+- 发货 [Go worker](internal/fulfillment/worker.go) 每 2 秒最多处理 50 笔到期待发货订单，用带状态条件的 SQL 保证多实例不重复发货。
 - 读码顺序：[checkout.go（业务校验）](internal/order/checkout.go) → [checkout.go（MySQL 事务）](internal/repository/checkout.go) → [并发和订单快照测试](internal/repository/checkout_test.go)。普通订单直接模拟成交，没有预占、超时确认或活动限购；普通 SKU 与秒杀 SKU 不混用。
 
 ## 从上架到成交怎么跑
@@ -69,7 +71,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 | 秒杀库存与重复请求 | Go channel 做准入，Redis 限频；MySQL 按买家与请求键去重、条件更新库存，事务写入订单 | [`httpapi/admission.go`](internal/httpapi/admission.go)、[`repository/mysql.go`](internal/repository/mysql.go) |
 | 确认和过期回补 | 两条路径按同一订单行锁竞争，只有一次状态变化能移动预占库存 | [`repository/lifecycle.go`](internal/repository/lifecycle.go)、[`expiry/worker.go`](internal/expiry/worker.go) |
 
-这是秒杀专场，不做普通商品购物车、真实支付或发货。商城搜索基于已加载货架，在作品集规模使用；成交价是展示用固定价格。
+商户目前经营秒杀专场，不管理普通商品。商城搜索基于已加载货架，在作品集规模使用；不做真实支付或配送。
 
 ### 升级已有的本地数据库
 
@@ -84,6 +86,7 @@ Get-Content -Raw -Encoding utf8 db/init/006_accounts.sql | docker compose exec -
 Get-Content -Raw -Encoding utf8 db/init/007_catalog_text_encoding.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/008_merchant_storefront.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/009_checkout.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 ```
 
 ## HTTPS 演练与部署
@@ -125,13 +128,13 @@ node deploy/smoke-rehearsal.mjs
 node deploy/smoke-rehearsal.mjs --accounts
 ```
 
-演练地址是 `https://localhost:18443`，只绑定回环。脚本使用导出的本地 CA 验证证书和主机名，不修改系统信任。脚本会创建两笔模拟确认订单；追加 `--sellout` 会买完一个 SKU 的剩余库存并等待下一场补货（最多约三分钟）。只在无人操作的独立演练环境运行它。使用 `--accounts` 会另外注册测试账号并生成两笔模拟订单；追加 `--merchant` 可独立跑两家商户和一个买家的上架、抢购、模拟成交与越权拒绝。追加 `--checkout` 可独立验证多 SKU 结算、改价拒绝、幂等和买家隔离，会创建一笔普通订单。账号冒烟和商户冒烟建议间隔至少一分钟，以免触发演练登录限频。测试账号和样例商品保留在演练库；不要对正式环境运行。手动体验注册使用 HTTPS 演练版（浏览器需信任演练 CA）；只想体验原有商城而不配置信任，可打开 HTTP 开发版。`docker @rehearsal down` 停止并移除演练容器和网络，保留卷。
+演练地址是 `https://localhost:18443`，只绑定回环。脚本使用导出的本地 CA 验证证书和主机名，不修改系统信任。脚本会创建两笔模拟确认订单；追加 `--sellout` 会买完一个 SKU 的剩余库存并等待下一场补货（最多约三分钟）。只在无人操作的独立演练环境运行它。使用 `--accounts` 会另外注册测试账号并生成两笔模拟订单；追加 `--merchant` 可独立跑两家商户和一个买家的上架、抢购、模拟成交与越权拒绝。追加 `--checkout` 可独立验证多 SKU 结算、改价拒绝、幂等、买家隔离，以及自动发货与幂等签收，会创建一笔普通订单。账号冒烟和商户冒烟建议间隔至少一分钟，以免触发演练登录限频。测试账号和样例商品保留在演练库；不要对正式环境运行。手动体验注册使用 HTTPS 演练版（浏览器需信任演练 CA）；只想体验原有商城而不配置信任，可打开 HTTP 开发版。`docker @rehearsal down` 停止并移除演练容器和网络，保留卷。
 
 若本地无法直连镜像仓库或默认 Go 模块代理，可以在演练 env 文件中设置 `FLASHSALE_CADDY_IMAGE`、`FLASHSALE_GO_IMAGE`、`FLASHSALE_API_BASE_IMAGE` 和 `FLASHSALE_GO_PROXY`。选用可信的上游镜像源并核对摘要；不要关闭 Go 模块校验。MySQL 和 Redis 仍需事先可拉取或已在本机缓存。
 
 ### 已有 MySQL 卷升级
 
-空卷会自动执行 `db/init`；旧卷不会。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。最后执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品。按实际版本只执行缺少的迁移；已经应用到 `008` 的库只需执行 `009`。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
+空卷会自动执行 `db/init`；旧卷不会。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。按实际版本只执行缺少的迁移；已应用到 `009` 的库只需执行 `010`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
 
 ```powershell
 docker @rehearsal up -d --wait mysql
@@ -139,6 +142,7 @@ Get-Content -Raw -Encoding utf8 db/init/006_accounts.sql | docker @rehearsal exe
 Get-Content -Raw -Encoding utf8 db/init/007_catalog_text_encoding.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/008_merchant_storefront.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/009_checkout.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 # 确认 SQL 成功后再启动新版 API。
 docker @rehearsal up -d --build --wait
 ```

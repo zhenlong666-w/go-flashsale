@@ -18,6 +18,7 @@ import (
 
 	"flashsale/internal/accounts"
 	"flashsale/internal/expiry"
+	"flashsale/internal/fulfillment"
 	"flashsale/internal/httpapi"
 	"flashsale/internal/order"
 	"flashsale/internal/ratelimit"
@@ -192,6 +193,9 @@ func run() error {
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workers.Go(func() { expiry.Run(workerCtx, repo, time.Second) })
+	if config.Checkout != nil {
+		workers.Go(func() { fulfillment.Run(workerCtx, repo) })
+	}
 	if accountStore != nil {
 		workers.Go(func() { accountStore.Prune(workerCtx) })
 	}

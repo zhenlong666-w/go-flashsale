@@ -131,3 +131,107 @@ func TestMySQLCartCheckout(t *testing.T) {
 		t.Fatalf("wrong buyer history: %+v %v", rows, err)
 	}
 }
+
+func TestMySQLCheckoutFulfillment(t *testing.T) {
+	db, _, _ := mysqlTestAPI(t, 0)
+	db2, _, _ := mysqlTestAPI(t, 0)
+	ctx := t.Context()
+	ra, rb := repository.NewMySQL(db), repository.NewMySQL(db2)
+	a, b := order.NewCheckoutService(ra), order.NewCheckoutService(rb)
+	buyer, other := testMerchantBuyer(t), testMerchantBuyer(t)
+	sku := fmt.Sprintf("IT-FULFILL-%X", buyer)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if err := db.Exec(statement, args...).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, query := range []string{
+			"DELETE i FROM checkout_items i JOIN checkout_orders o ON o.id=i.order_id WHERE o.buyer_id = ?",
+			"DELETE FROM checkout_orders WHERE buyer_id = ?",
+		} {
+			if err := db.Exec(query, buyer).Error; err != nil {
+				t.Error(err)
+			}
+		}
+		for _, table := range []string{"products", "inventory"} {
+			if err := db.Exec("DELETE FROM "+table+" WHERE sku_id = ?", sku).Error; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	exec("INSERT INTO inventory (sku_id, available) VALUES (?, 2)", sku)
+	exec("INSERT INTO products (sku_id, name, description, category, price_cents, display_order) VALUES (?, 'Fixture', 'Fixture', 'Fixture', 800, 200)", sku)
+	lines := []order.CartLine{{Item: order.Item{SKUID: sku, Quantity: 1}, ExpectedPriceCents: 800}}
+	create := func(key string) order.CheckoutOrder {
+		t.Helper()
+		o, replay, err := a.Submit(ctx, buyer, lines, key)
+		if err != nil || replay || o.Status != order.CheckoutPendingShipment || o.ShippedAt != nil || o.ReceivedAt != nil {
+			t.Fatalf("new order: %+v, %t, %v", o, replay, err)
+		}
+		return o
+	}
+	due, fresh := create("due"), create("fresh")
+	// The fresh fixture stays ineligible even on a slow integration runner.
+	exec("UPDATE checkout_orders SET created_at = UTC_TIMESTAMP(6) + INTERVAL 1 MINUTE WHERE id = ?", fresh.ID)
+	if _, err := a.Receive(ctx, buyer, due.ID); !errors.Is(err, order.ErrCheckoutNotShipped) {
+		t.Fatalf("signed before shipment: %v", err)
+	}
+	if _, err := b.Receive(ctx, other, due.ID); !errors.Is(err, order.ErrOrderNotFound) {
+		t.Fatalf("another buyer could detect the pending order: %v", err)
+	}
+	exec("UPDATE checkout_orders SET created_at = UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE WHERE id = ?", due.ID)
+	type result struct {
+		count int64
+		err   error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for _, r := range []*repository.MySQL{ra, rb} {
+		go func() {
+			<-start
+			n, err := r.ShipDueCheckouts(ctx, 50)
+			results <- result{n, err}
+		}()
+	}
+	close(start)
+	left, right := <-results, <-results
+	if left.err != nil || right.err != nil || left.count+right.count != 1 {
+		t.Fatalf("one shipment in the isolated integration database: %+v %+v", left, right)
+	}
+	rows, err := a.Recent(ctx, buyer)
+	if err != nil || len(rows) != 2 || rows[0].ID != fresh.ID || rows[0].Status != order.CheckoutPendingShipment || rows[0].ShippedAt != nil || rows[1].ID != due.ID || rows[1].Status != order.CheckoutShipped || rows[1].ShippedAt == nil || rows[1].ReceivedAt != nil {
+		t.Fatalf("shipment eligibility: %+v %v", rows, err)
+	}
+	shippedAt := rows[1].ShippedAt
+	if _, err := b.Receive(ctx, other, due.ID); !errors.Is(err, order.ErrOrderNotFound) {
+		t.Fatalf("another buyer could receive the order: %v", err)
+	}
+	type receipt struct {
+		order.CheckoutOrder
+		err error
+	}
+	start = make(chan struct{})
+	receipts := make(chan receipt, 2)
+	for _, s := range []*order.CheckoutService{a, b} {
+		go func() {
+			<-start
+			o, err := s.Receive(ctx, buyer, due.ID)
+			receipts <- receipt{o, err}
+		}()
+	}
+	close(start)
+	first, second := <-receipts, <-receipts
+	if first.err != nil || second.err != nil || !reflect.DeepEqual(first.CheckoutOrder, second.CheckoutOrder) || first.Status != order.CheckoutReceived || first.ReceivedAt == nil || first.ReceivedAt.Before(*shippedAt) || !reflect.DeepEqual(first.ShippedAt, shippedAt) {
+		t.Fatalf("two identical receipts expected: %+v %+v", first, second)
+	}
+	replayed, replay, err := a.Submit(ctx, buyer, lines, "due")
+	if err != nil || !replay || !reflect.DeepEqual(replayed, first.CheckoutOrder) || replayed.TotalCents != due.TotalCents || !reflect.DeepEqual(replayed.Items, due.Items) {
+		t.Fatalf("replay preserves purchase snapshot and reports current status: %+v %t %v", replayed, replay, err)
+	}
+	stock, err := ra.Inventory(ctx, sku)
+	if err != nil || stock.Available != 0 || stock.Reserved != 0 || stock.Sold != 2 {
+		t.Fatalf("fulfillment touched inventory: %+v %v", stock, err)
+	}
+}

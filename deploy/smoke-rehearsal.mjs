@@ -285,15 +285,42 @@ async function checkoutSmoke() {
   const stale = await expect(409, path, { ...options, json: { items: [items[0], { ...items[1], expected_price_cents: 1 }] } });
   assert.equal(JSON.parse(stale.body).error, 'price_changed');
   const order = JSON.parse((await expect(201, path, options)).body);
+  assert.equal(order.status, 'pending_shipment');
+  assert.equal(order.shipped_at, undefined);
   assert.equal(order.total_cents, items.reduce((total, item) => total + item.expected_price_cents * item.quantity, 0));
   assert.deepEqual(order.items.map((item) => item.name).sort(), products.map((product) => product.name).sort());
   const replay = JSON.parse((await expect(200, path, { ...options, json: { items: [...items].reverse() } })).body);
   assert.deepEqual(replay, order);
+  const receive = `${path}/${order.id}/receive`;
+  const sign = { method: 'POST', cookie, scope };
+  const early = await expect(409, receive, sign);
+  assert.equal(JSON.parse(early.body).error, 'checkout_not_shipped');
+  assert.deepEqual(JSON.parse((await expect(200, path, { cookie: other })).body), []);
+
+  const deadline = Date.now() + 30_000;
+  let shipped;
+  while (Date.now() < deadline && !shipped) {
+    const [current] = JSON.parse((await expect(200, path, { cookie, scope })).body);
+    assert.equal(current.id, order.id);
+    if (current.status === 'shipped') shipped = current;
+    else await sleep(1000);
+  }
+  assert.ok(shipped?.shipped_at, 'Go worker did not ship the due order');
+  assert.ok(Date.parse(shipped.shipped_at) - Date.parse(order.created_at) >= 15_000);
   const conflict = await expect(409, path, { ...options, json: { items: items.slice(0, 1) } });
   assert.equal(JSON.parse(conflict.body).error, 'idempotency_conflict');
-  assert.deepEqual(JSON.parse((await expect(200, path, { cookie, scope })).body), [order]);
-  assert.deepEqual(JSON.parse((await expect(200, path, { cookie: other })).body), []);
+  await expect(404, receive, { method: 'POST', cookie: other });
+  await expect(403, receive, { ...sign, site: 'https://example.invalid' });
+  const received = JSON.parse((await expect(200, receive, sign)).body);
+  assert.equal(received.status, 'received');
+  assert.equal(received.shipped_at, shipped.shipped_at);
+  assert.ok(received.received_at);
+  assert.deepEqual(received.items, order.items);
+  assert.equal(received.total_cents, order.total_cents);
+  assert.deepEqual(JSON.parse((await expect(200, receive, sign)).body), received);
+  assert.deepEqual(JSON.parse((await expect(200, path, options)).body), received);
+  assert.deepEqual(JSON.parse((await expect(200, path, { cookie, scope })).body), [received]);
   const latest = JSON.parse((await expect(200, '/products')).body);
   for (const p of products) assert.equal(latest.find((q) => q.sku_id === p.sku_id).available, p.available - 1);
-  console.log('HTTPS checkout verified: two-SKU purchase, rejection, replay, exact inventory, and isolated history.');
+  console.log('HTTPS checkout verified: two-SKU purchase, rejection, replay, exact inventory, isolated history, automatic shipment, and idempotent receipt.');
 }

@@ -10,6 +10,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const checkoutColumns = "id, total_cents, created_at, status, shipped_at, received_at"
+
 type checkoutItemRow struct {
 	OrderID            uint64
 	order.CheckoutItem `gorm:"embedded"`
@@ -96,10 +98,59 @@ func (r *MySQL) Checkout(ctx context.Context, buyer uint64, lines []order.CartLi
 func (r *MySQL) RecentCheckouts(ctx context.Context, buyer uint64, limit int) ([]order.CheckoutOrder, error) {
 	db := r.db.WithContext(ctx)
 	rows := make([]order.CheckoutOrder, 0)
-	if err := db.Table("checkout_orders").Select("id, total_cents, created_at").Where("buyer_id = ?", buyer).Order("id DESC").Limit(limit).Find(&rows).Error; err != nil {
+	if err := db.Table("checkout_orders").Select(checkoutColumns).Where("buyer_id = ?", buyer).Order("id DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, checkoutItems(db, rows)
+}
+
+// ShipDueCheckouts advances a bounded, ordered batch. InnoDB rechecks the
+// pending predicate under its write lock, so a competing worker cannot stamp
+// the same order again. The queue is durable across API restarts.
+func (r *MySQL) ShipDueCheckouts(ctx context.Context, limit int) (int64, error) {
+	result := r.db.WithContext(ctx).Exec(`UPDATE checkout_orders
+        SET status = ?, shipped_at = UTC_TIMESTAMP(6)
+        WHERE status = ? AND created_at <= UTC_TIMESTAMP(6) - INTERVAL 15 SECOND
+        ORDER BY created_at, id LIMIT ?`, order.CheckoutShipped, order.CheckoutPendingShipment, limit)
+	return result.RowsAffected, result.Error
+}
+
+func (r *MySQL) ReceiveCheckout(ctx context.Context, buyerID, id uint64) (order.CheckoutOrder, error) {
+	var result order.CheckoutOrder
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		owned := func() *gorm.DB {
+			return tx.Table("checkout_orders").Where("buyer_id = ? AND id = ?", buyerID, id)
+		}
+		if err := owned().Select(checkoutColumns).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&result).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return order.ErrOrderNotFound
+			}
+			return err
+		}
+		switch result.Status {
+		case order.CheckoutShipped:
+			if err := owned().Updates(map[string]any{"status": order.CheckoutReceived, "received_at": gorm.Expr("UTC_TIMESTAMP(6)")}).Error; err != nil {
+				return err
+			}
+			if err := owned().Select(checkoutColumns).Take(&result).Error; err != nil {
+				return err
+			}
+		case order.CheckoutReceived:
+			// A retry (including a lost response) preserves the original time.
+		default:
+			return order.ErrCheckoutNotShipped
+		}
+		rows := []order.CheckoutOrder{result}
+		if err := checkoutItems(tx, rows); err != nil {
+			return err
+		}
+		result = rows[0]
+		return nil
+	})
+	if err != nil {
+		return order.CheckoutOrder{}, err
+	}
+	return result, nil
 }
 
 func checkoutItems(db *gorm.DB, orders []order.CheckoutOrder) error {
