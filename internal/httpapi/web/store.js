@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0 };
+const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', productsLoaded: false };
 const local = {
   get(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { value === null ? sessionStorage.removeItem(key) : sessionStorage.setItem(key, value); } catch { /* private mode */ } },
@@ -80,31 +80,109 @@ function schedule(campaign) {
     default: return '暂无场次';
   }
 }
+function eventLabel(p) {
+  switch (phase(p.campaign)) {
+    case 'live': return p.available === 0 ? '本场售罄' : '正在秒杀';
+    case 'future': return '即将开抢';
+    case 'ended': return '本场已结束';
+    default: return '暂无场次';
+  }
+}
+function stockBreakdown(p) {
+  const summary = element('div', 'stock-summary');
+  const bar = element('div', 'stock-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  const labels = element('div', 'stock-labels');
+  for (const [key, label] of [['available', '可抢'], ['reserved', '预占'], ['sold', '成交']]) {
+    const segment = element('span', `stock-${key}`);
+    segment.style.flexGrow = String(p[key]);
+    bar.append(segment);
+    labels.append(element('span', `label-${key}`, `${label} ${p[key]}`));
+  }
+  summary.append(bar, labels);
+  return summary;
+}
 function renderProducts() {
-  if (ui.rendering.products === JSON.stringify(ui.products)) return;
-  ui.rendering.products = JSON.stringify(ui.products);
+  const phases = ui.products.map((p) => phase(p.campaign));
+  const signature = JSON.stringify([ui.products, phases, ui.filter, ui.productsLoaded]);
+  if (ui.rendering.products === signature) return;
+  ui.rendering.products = signature;
+  const counts = { all: ui.products.length, live: 0, future: 0 };
+  for (const stage of phases) {
+    if (stage === 'live' || stage === 'future') counts[stage]++;
+  }
+  for (const [key, count] of Object.entries(counts)) $(`count-${key}`).textContent = count;
+  for (const button of document.querySelectorAll('[data-filter]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.filter === ui.filter));
+  }
+  const feature = ui.products.find((p, i) => phases[i] === 'live' && p.available > 0)
+    || ui.products.find((p, i) => phases[i] === 'future') || ui.products[0];
+  $('feature').hidden = !feature;
+  if (feature) {
+    const spotlight = $('feature-open');
+    const featureStage = phase(feature.campaign);
+    spotlight.dataset.featureSku = feature.sku_id;
+    spotlight.setAttribute('aria-label', `查看推荐商品 ${feature.name}`);
+    $('feature-status').textContent = eventLabel(feature);
+    $('feature-status').dataset.stage = featureStage;
+    $('feature-name').textContent = feature.name;
+    $('feature-price').textContent = price.format(feature.price_cents / 100);
+    if ($('feature-art').dataset.art !== feature.sku_id) {
+      paint($('feature-art'), feature.sku_id);
+      $('feature-art').dataset.art = feature.sku_id;
+    }
+  }
   const focused = document.activeElement?.dataset.sku;
-  $('products').replaceChildren(...ui.products.map((p) => {
+  const visible = ui.products.filter((_, i) => ui.filter === 'all' || phases[i] === ui.filter);
+  $('products').replaceChildren(...visible.map((p) => {
     const card = element('article', 'card');
+    const gallery = element('div', 'card-gallery');
     const picture = element('div'); paint(picture, p.sku_id);
+    const stage = phase(p.campaign);
+    const state = element('span', 'event-state', eventLabel(p));
+    state.dataset.stage = stage;
+    gallery.append(picture, state);
     const content = element('div', 'card-body');
     const group = element('div', 'deal-row');
-    group.append(element('span', 'price', price.format(p.price_cents / 100)), element('span', 'tag', p.available ? `剩余 ${p.available} 件` : '暂不可抢'));
-    const see = element('button', 'secondary', '查看秒杀详情 →');
+    const clock = element('p', 'deal-clock', schedule(p.campaign));
+    clock.dataset.clock = p.sku_id;
+    const amount = element('div');
+    amount.append(element('span', 'small muted', '展示价'), element('p', 'price', price.format(p.price_cents / 100)));
+    group.append(amount, clock);
+    const ready = stage === 'live' && p.available > 0;
+    const see = element('button', ready ? 'primary card-action' : 'secondary card-action', ready ? '去抢购 →' : '查看秒杀详情 →');
     see.dataset.sku = p.sku_id;
     see.setAttribute('aria-label', `查看${p.name}秒杀详情`);
     see.addEventListener('click', () => openProduct(p.sku_id));
-    const clock = element('p', 'muted', schedule(p.campaign));
-    clock.dataset.clock = p.sku_id;
-    content.append(element('span', 'eyebrow', p.category), element('h3', '', p.name), element('p', 'muted', p.description), group, clock, see);
-    card.append(picture, content);
+    content.append(element('span', 'eyebrow', p.category), element('h3', '', p.name), element('p', 'muted', p.description), group, stockBreakdown(p), see);
+    card.append(gallery, content);
     return card;
   }));
-  if (focused) [...$('products').querySelectorAll('button')].find((el) => el.dataset.sku === focused)?.focus();
+  if (ui.productsLoaded && !visible.length) {
+    const placeholder = element('div', 'empty-shelf');
+    const headline = ui.filter === 'live' ? '现在没有进行中的秒杀' : ui.filter === 'future' ? '暂无即将开抢的商品' : '暂时没有商品';
+    placeholder.append(element('h3', '', headline));
+    if (ui.filter !== 'all') {
+      const back = element('button', 'secondary', '查看全部商品');
+      back.addEventListener('click', () => selectFilter('all'));
+      placeholder.append(back);
+    }
+    $('products').append(placeholder);
+  }
+  if (focused) {
+    const next = [...$('products').querySelectorAll('button[data-sku]')].find((el) => el.dataset.sku === focused);
+    (next || document.querySelector('[data-filter][aria-pressed="true"]'))?.focus();
+  }
+}
+function selectFilter(filter) {
+  ui.filter = filter;
+  renderProducts();
 }
 function tick() {
+  renderProducts();
   for (const clock of $('products').querySelectorAll('[data-clock]')) {
-    clock.textContent = schedule(ui.products.find((p) => p.sku_id === clock.dataset.clock)?.campaign);
+    const text = schedule(ui.products.find((p) => p.sku_id === clock.dataset.clock)?.campaign);
+    if (clock.textContent !== text) clock.textContent = text;
   }
   const p = selected();
   if (!p || !$('detail').open) return;
@@ -176,7 +254,8 @@ async function refresh(kind) {
     if (!current()) return;
     ui[kind] = data;
     if (!isOrders) {
-      indicator.textContent = data.length ? '' : '没有可展示的商品。';
+      ui.productsLoaded = true;
+      indicator.textContent = '';
       renderProducts(); renderDetail(); renderOrders();
     } else {
       renderOrders();
@@ -255,6 +334,10 @@ $('buyer').addEventListener('change', () => {
   $('order-info').textContent = '正在读取订单…';
   if (onOrders()) refresh('orders');
 });
+for (const filter of document.querySelectorAll('[data-filter]')) {
+  filter.addEventListener('click', () => selectFilter(filter.dataset.filter));
+}
+$('feature-open').addEventListener('click', (event) => openProduct(event.currentTarget.dataset.featureSku));
 $('purchase').addEventListener('click', purchase);
 $('open-orders').addEventListener('click', () => { $('detail').close(); location.hash = 'orders'; });
 window.addEventListener('hashchange', route);

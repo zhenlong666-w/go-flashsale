@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f5ef">
+  <meta name="theme-color" content="#fbf7f3">
   <title>闪购集 · 秒杀商城</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/assets/store.css">
@@ -18,10 +18,25 @@
   <main class="wrap">
     <section id="shop" aria-labelledby="shop-title">
       <div class="hero">
-        <div class="hero-copy"><span class="eyebrow">FLASH SALE / 数码专场</span><h1 id="shop-title">好物限量抢</h1><p>精选桌面数码配件。每场每人限购一件，抢到后为你保留 15 分钟。</p><a class="primary" href="#catalog">浏览秒杀商品 <span aria-hidden="true">↓</span></a></div>
-        <div class="hero-art" aria-hidden="true"><span>⚡</span><b>限时<br>闪购</b></div>
+        <div class="hero-copy">
+          <span class="event-label"><span aria-hidden="true">⚡</span> 闪购集 · 数码专场</span>
+          <h1 id="shop-title">限时秒杀<span>桌面装备专场</span></h1>
+          <p>选好商品，到点开抢。每场每人限购一件，抢到后为你保留 15 分钟。</p>
+          <div class="hero-actions"><a class="primary" href="#catalog">逛秒杀专场 <span aria-hidden="true">↓</span></a><a class="hero-orders" href="#orders">查看我的订单 <span aria-hidden="true">→</span></a></div>
+        </div>
+        <div class="feature" id="feature" hidden>
+          <div class="feature-head"><span>专场推荐</span><span id="feature-status" class="event-state"></span></div>
+          <div id="feature-art" class="art" aria-hidden="true"></div>
+          <div class="feature-foot"><div><h2 id="feature-name"></h2><p id="feature-price" class="price"></p></div><button class="secondary" type="button" id="feature-open">查看详情 →</button></div>
+        </div>
       </div>
-      <div class="section-head" id="catalog"><div><span class="eyebrow">THE DROP</span><h2>秒杀专场</h2></div><p>库存实时更新 · 数量有限</p></div>
+      <div class="service-strip" aria-label="秒杀规则"><span><b>01</b> 每场限购一件</span><span><b>02</b> 抢到后预占 15 分钟</span><span><b>03</b> 模拟确认，不扣款</span></div>
+      <div class="section-head" id="catalog"><div><span class="eyebrow">FLASH SALE</span><h2>专场商品</h2></div><p>库存约每 5 秒更新</p></div>
+      <div class="filters" role="group" aria-label="筛选活动状态">
+        <button type="button" data-filter="all" aria-pressed="true">全部 <span id="count-all">0</span></button>
+        <button type="button" data-filter="live" aria-pressed="false">正在秒杀 <span id="count-live">0</span></button>
+        <button type="button" data-filter="future" aria-pressed="false">即将开抢 <span id="count-future">0</span></button>
+      </div>
       <p id="shop-info" role="status">正在读取商品…</p>
       <div id="products" class="product-grid"></div>
     </section>
