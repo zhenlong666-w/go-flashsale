@@ -105,13 +105,16 @@
         <p id="merchant-feedback" class="feedback" role="status"></p>
         <div class="merchant-layout">
           <form id="publish-form" class="merchant-panel merchant-form" method="post" action="/merchant/products">
-            <h2>上架并开启首场秒杀</h2>
+            <h2>上架商品</h2>
+            <label>销售方式 <select name="sale_type"><option value="flash_sale">秒杀商品</option><option value="regular">普通商品</option></select></label>
             <label>商品名称 <input name="name" required maxlength="80"></label>
             <label>商品类目 <input name="category" required maxlength="24" placeholder="如 数码配件"></label>
             <label>商品描述 <input name="description" required maxlength="200"></label>
             <div class="field-grid">
               <label>展示价（元） <input name="price" required inputmode="decimal" pattern="[0-9]{1,5}([.][0-9]{1,2})?" placeholder="99.00"></label>
-              <label>首场库存 <input name="stock" type="number" min="1" max="1000" value="10" required></label>
+              <label>库存数量 <input name="stock" type="number" min="1" max="1000" value="10" required></label>
+            </div>
+            <div id="publish-round-fields" class="field-grid">
               <label>几分钟后开抢 <input name="delay_minutes" type="number" min="0" max="1440" value="0" required></label>
               <label>场次时长（分钟） <input name="duration_minutes" type="number" min="1" max="1440" value="30" required></label>
             </div>
@@ -119,7 +122,7 @@
           </form>
           <section class="merchant-panel"><h2>我的商品</h2><div id="merchant-products" class="merchant-list"></div></section>
         </div>
-        <section class="merchant-panel"><h2>店铺订单 <small>最近 30 笔</small></h2><div id="merchant-orders" class="merchant-list"></div></section>
+        <section class="merchant-panel"><h2>店铺秒杀订单 <small>最近 30 笔</small></h2><div id="merchant-orders" class="merchant-list"></div></section>
       </div>
     </section>
   </main>

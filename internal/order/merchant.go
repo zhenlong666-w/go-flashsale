@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	ErrMerchantProduct  = errors.New("merchant product not found")
-	ErrMerchantCampaign = errors.New("another round is scheduled or still has reservations")
-	ErrMerchantLimit    = errors.New("merchant catalog limit reached")
+	ErrMerchantProduct        = errors.New("merchant product not found")
+	ErrMerchantCampaign       = errors.New("another round is scheduled or still has reservations")
+	ErrMerchantRegularProduct = errors.New("regular product cannot open a flash sale round")
+	ErrMerchantLimit          = errors.New("merchant catalog limit reached")
 )
 
 const MerchantProductLimit = 20
@@ -37,6 +38,7 @@ func (r MerchantRoundRequest) Window(sku string, now time.Time) Campaign {
 }
 
 type MerchantProductRequest struct {
+	SaleType    string `json:"sale_type"`
 	Name        string `json:"name"`
 	Category    string `json:"category"`
 	Description string `json:"description"`
@@ -69,7 +71,21 @@ func NewMerchantService(repo MerchantRepository) *MerchantService {
 func (s *MerchantService) Publish(ctx context.Context, owner uint64, req MerchantProductRequest) (Product, error) {
 	name, category, description := strings.TrimSpace(req.Name), strings.TrimSpace(req.Category), strings.TrimSpace(req.Description)
 	if owner == 0 || !catalogText(name, 1, 80) || !catalogText(category, 1, 24) || !catalogText(description, 1, 200) ||
-		req.PriceCents < 1 || req.PriceCents > 9999999 || !req.MerchantRoundRequest.valid(1) {
+		req.PriceCents < 1 || req.PriceCents > 9999999 {
+		return Product{}, ErrInvalidOrder
+	}
+	var campaignOnly bool
+	switch req.SaleType {
+	case "", "flash_sale": // Preserve the original publish contract.
+		campaignOnly = true
+		if !req.MerchantRoundRequest.valid(1) {
+			return Product{}, ErrInvalidOrder
+		}
+	case "regular":
+		if req.Stock < 1 || req.Stock > 1000 || req.DelayMinutes != 0 || req.DurationMinutes != 0 {
+			return Product{}, ErrInvalidOrder
+		}
+	default:
 		return Product{}, ErrInvalidOrder
 	}
 	var nonce [12]byte
@@ -78,7 +94,7 @@ func (s *MerchantService) Publish(ctx context.Context, owner uint64, req Merchan
 	}
 	sku := "SHOP-" + strings.ToUpper(hex.EncodeToString(nonce[:]))
 	return s.repo.PublishMerchantProduct(ctx, owner, Product{
-		Inventory: Inventory{SKUID: sku, Available: req.Stock, CampaignOnly: true},
+		Inventory: Inventory{SKUID: sku, Available: req.Stock, CampaignOnly: campaignOnly},
 		Name:      name, Category: category, Description: description, PriceCents: req.PriceCents,
 	}, req.MerchantRoundRequest)
 }

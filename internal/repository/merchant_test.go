@@ -123,6 +123,47 @@ func TestMySQLMerchantRounds(t *testing.T) {
 	if err != nil || stock.Available != 1 || stock.Reserved != 0 || stock.Sold != 1 {
 		t.Fatalf("stock incremented once: %+v %v", stock, err)
 	}
+
+	regular := order.MerchantProductRequest{
+		SaleType: "regular", Name: "常售配件", Description: "无场次的普通商品", Category: "数码", PriceCents: 1299,
+		MerchantRoundRequest: order.MerchantRoundRequest{Stock: 3},
+	}
+	for _, invalid := range []order.MerchantRoundRequest{{Stock: 0}, {Stock: 1001}, {Stock: 3, DelayMinutes: 1}, {Stock: 3, DurationMinutes: 1}} {
+		bad := regular
+		bad.MerchantRoundRequest = invalid
+		if _, err := sa.Publish(ctx, owner, bad); !errors.Is(err, order.ErrInvalidOrder) {
+			t.Fatalf("invalid regular listing %+v: %v", bad, err)
+		}
+	}
+	listing, err := sa.Publish(ctx, owner, regular)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, q := range []string{"DELETE FROM campaigns WHERE sku_id=?", "DELETE FROM products WHERE sku_id=?", "DELETE FROM inventory WHERE sku_id=?"} {
+			if err := db.Exec(q, listing.SKUID).Error; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if listing.CampaignOnly || listing.Campaign != nil || listing.Available != 3 || listing.StoreName != "Integration Shop" {
+		t.Fatalf("regular listing: %+v", listing)
+	}
+	if _, err := sb.OpenRound(ctx, other, listing.SKUID, req); !errors.Is(err, order.ErrMerchantProduct) {
+		t.Fatalf("non-owner regular listing: %v", err)
+	}
+	if _, err := sa.OpenRound(ctx, owner, listing.SKUID, req); !errors.Is(err, order.ErrMerchantRegularProduct) {
+		t.Fatalf("owner opened regular listing: %v", err)
+	}
+	rows, err := sb.Products(ctx, owner)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("store catalog: %+v %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.SKUID == listing.SKUID && (row.CampaignOnly || row.Campaign != nil || row.Available != 3) {
+			t.Fatalf("opposite pool reads invalid regular listing: %+v", row)
+		}
+	}
 }
 
 func testMerchantBuyer(t *testing.T) uint64 {

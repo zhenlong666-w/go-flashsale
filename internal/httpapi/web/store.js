@@ -28,6 +28,7 @@ const errors = {
   auth_rate_limited: '登录或注册请求太频繁，请稍后重试。',
   auth_busy: '账号服务繁忙，请稍后重试。',
   buyer_role_required: '商户账号不能抢购或查看买家订单。',
+  merchant_regular_product: '普通商品不能开启秒杀场次。',
   merchant_campaign_busy: '本商品已有未结束的秒杀，或还有待确认订单。',
   merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
   merchant_product_not_found: '该商品不属于当前店铺。',
@@ -400,19 +401,22 @@ function merchantLists(products, orders) {
   $('merchant-products').replaceChildren(...products.map((p) => {
     const card = element('article', 'merchant-entry');
     const title = element('h3', '', p.name);
-    const details = element('p', 'small muted', `${price.format(p.price_cents / 100)} · 可抢 ${p.available} · 预占 ${p.reserved} · 成交 ${p.sold}`);
+    const details = element('p', 'small muted', `${price.format(p.price_cents / 100)} · ${p.campaign_only ? '可抢' : '可购'} ${p.available} · 预占 ${p.reserved} · 已售 ${p.sold}`);
     const window = p.campaign ? ` · ${new Date(p.campaign.ends_at).toLocaleString('zh-CN')} 结束` : '';
     const time = element('p', 'small muted', eventLabel(p) + window);
-    const action = element('button', 'secondary', '开启下一场');
-    action.type = 'button';
-    action.addEventListener('click', () => {
-      const form = $('round-form');
-      form.reset(); form.dataset.sku = p.sku_id;
-      $('round-product').textContent = p.name;
-      $('round-feedback').textContent = '';
-      $('round-dialog').showModal();
-    });
-    card.append(title, details, time, action);
+    card.append(title, details, time);
+    if (p.campaign_only) {
+      const action = element('button', 'secondary', '开启下一场');
+      action.type = 'button';
+      action.addEventListener('click', () => {
+        const form = $('round-form');
+        form.reset(); form.dataset.sku = p.sku_id;
+        $('round-product').textContent = p.name;
+        $('round-feedback').textContent = '';
+        $('round-dialog').showModal();
+      });
+      card.append(action);
+    }
     return card;
   }));
   if (!products.length) $('merchant-products').append(element('p', 'muted', '还没有商品，请先上架。'));
@@ -423,7 +427,7 @@ function merchantLists(products, orders) {
     card.append(detail, element('span', 'tag', statusNames[o.status] || o.status));
     return card;
   }));
-  if (!orders.length) $('merchant-orders').append(element('p', 'muted', '当前没有店铺订单。'));
+  if (!orders.length) $('merchant-orders').append(element('p', 'muted', '当前没有店铺秒杀订单。'));
 }
 async function renderMerchant() {
   const revision = ++ui.merchantRevision;
@@ -461,6 +465,7 @@ async function merchantWrite(form, path, body, feedback, success) {
     await api(path, { method: 'POST', body, identity: identity() });
     if (scope() !== active) return;
     form.reset();
+    if (form.id === 'publish-form') syncPublishFields();
     if ($('round-dialog').open) $('round-dialog').close();
     $('merchant-feedback').textContent = success;
     if (onMerchant()) renderMerchant();
@@ -472,15 +477,25 @@ async function merchantWrite(form, path, body, feedback, success) {
     button.disabled = false;
   }
 }
+function syncPublishFields() {
+  const regular = $('publish-form').elements.sale_type.value === 'regular';
+  const fields = $('publish-round-fields');
+  fields.hidden = regular;
+  for (const input of fields.querySelectorAll('input')) input.disabled = regular;
+}
+$('publish-form').elements.sale_type.addEventListener('change', syncPublishFields);
 $('merchant-refresh').addEventListener('click', renderMerchant);
 $('publish-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const fields = new FormData(form);
   const [yuan, part = ''] = String(fields.get('price')).split('.');
-  const body = { ...roundFields(form), name: fields.get('name'), category: fields.get('category'),
+  const saleType = fields.get('sale_type');
+  const stock = saleType === 'regular' ? { stock: Number(fields.get('stock')) } : roundFields(form);
+  const body = { ...stock, sale_type: saleType, name: fields.get('name'), category: fields.get('category'),
     description: fields.get('description'), price_cents: Number(yuan) * 100 + Number(part.padEnd(2, '0')) };
-  merchantWrite(form, '/merchant/products', body, $('merchant-feedback'), '已上架，买家可在商城搜索到这件商品。');
+  merchantWrite(form, '/merchant/products', body, $('merchant-feedback'), saleType === 'regular'
+    ? '普通商品已上架，买家可加入购物车。' : '商品已上架，首场秒杀已创建。');
 });
 $('round-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -820,6 +835,7 @@ async function initializeSession({ landing = false } = {}) {
   $('merchant-orders').replaceChildren();
   $('merchant-feedback').textContent = '';
   $('publish-form').reset();
+  syncPublishFields();
   if ($('round-dialog').open) $('round-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import https from 'node:https';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const demoCheckoutSKUs = new Set(['SHOP-DESKMAT', 'SHOP-STAND']);
 const args = process.argv.slice(2);
 const port = args.find((arg) => arg.startsWith('--port='))?.slice(7) ?? '18443';
 assert.match(port, /^[1-9]\d{0,4}$/, 'invalid rehearsal port');
@@ -248,6 +249,7 @@ async function merchantSmoke() {
   await expect(400, '/merchant/products', options(aCookie, { method: 'POST', json: { ...body, merchant_id: 123 } }));
   const product = JSON.parse((await expect(201, '/merchant/products', options(aCookie, { method: 'POST', json: body }))).body);
   assert.equal(product.store_name, '验收店铺 A');
+  assert.equal(product.campaign_only, true);
   const shelf = JSON.parse((await expect(200, '/products')).body);
   assert.ok(shelf.some((p) => p.sku_id === product.sku_id && p.name === body.name && p.store_name === product.store_name));
   assert.deepEqual(JSON.parse((await expect(200, '/merchant/products', options(bCookie))).body), []);
@@ -267,7 +269,31 @@ async function merchantSmoke() {
   assert.equal(storeOrder.price_cents, body.price_cents);
   assert.equal(Object.hasOwn(storeOrder, 'buyer_id'), false);
   assert.deepEqual(JSON.parse((await expect(200, '/merchant/orders', options(bCookie))).body), []);
-  console.log('HTTPS storefront verified: shop publishes, buyer reserves and replays, owner sees confirmed order, other shop is isolated.');
+  const regularBody = { name: `店铺常售 ${id}`, description: '普通结算验收', category: '演示配件', price_cents: 2599, stock: 3, sale_type: 'regular' };
+  const publishRegular = (json) => options(aCookie, { method: 'POST', json });
+  await expect(400, '/merchant/products', publishRegular({ ...regularBody, duration_minutes: 1 }));
+  await expect(400, '/merchant/products', options(bCookie, { method: 'POST', json: { ...regularBody, sale_type: 'auction' } }));
+  const regular = JSON.parse((await expect(201, '/merchant/products', publishRegular(regularBody))).body);
+  const roundFields = { stock: 3, delay_minutes: 0, duration_minutes: 1 };
+  const regularRound = `/merchant/products/${regular.sku_id}/campaigns`;
+  await expect(404, regularRound, options(bCookie, { method: 'POST', json: roundFields }));
+  const blocked = await expect(409, regularRound, options(aCookie, { method: 'POST', json: roundFields }));
+  assert.equal(JSON.parse(blocked.body).error, 'merchant_regular_product');
+  const buy = { method: 'POST', key: randomUUID(), json: { items: [{ sku_id: regular.sku_id, quantity: 2, expected_price_cents: 2599 }] } };
+  const catalogRow = async () => JSON.parse((await expect(200, '/products')).body).find((p) => p.sku_id === regular.sku_id);
+  const listed = await catalogRow();
+  assert.equal(listed.store_name, '验收店铺 A');
+  assert.equal(listed.available, 3);
+  assert.equal(listed.campaign_only, false);
+  assert.equal(listed.campaign, null);
+  await expect(403, '/checkout/orders', options(aCookie, buy));
+  const receipt = JSON.parse((await expect(201, '/checkout/orders', options(uCookie, buy))).body);
+  assert.deepEqual(receipt.items, [{ sku_id: regular.sku_id, name: regularBody.name, quantity: 2, unit_price_cents: 2599 }]);
+  assert.equal(receipt.total_cents, 5198);
+  const left = await catalogRow();
+  assert.equal(left.available, 1);
+  assert.equal(left.sold, 2);
+  console.log('HTTPS merchant verified: flash sale, store isolation, regular listing without a campaign, and real cart checkout.');
 }
 
 async function checkoutSmoke() {
@@ -279,7 +305,7 @@ async function checkoutSmoke() {
   const scope = JSON.parse(session.body).scope;
   const other = await newVisitor();
   const products = JSON.parse((await expect(200, '/products')).body)
-    .filter((p) => p.sku_id.startsWith('SHOP-') && !p.campaign_only && p.available >= 1);
+    .filter((p) => demoCheckoutSKUs.has(p.sku_id) && !p.campaign_only && p.available >= 1);
   assert.equal(products.length, 2);
   const items = products.map((p) => ({ sku_id: p.sku_id, quantity: 1, expected_price_cents: p.price_cents }));
   const key = randomUUID();
@@ -337,7 +363,7 @@ async function cancellationSmoke() {
   const { scope } = JSON.parse(session.body);
   const other = await newVisitor();
   const catalog = async () => JSON.parse((await expect(200, '/products')).body);
-  const products = (await catalog()).filter((p) => p.sku_id.startsWith('SHOP-') && !p.campaign_only && p.available >= 2);
+  const products = (await catalog()).filter((p) => demoCheckoutSKUs.has(p.sku_id) && !p.campaign_only && p.available >= 2);
   assert.equal(products.length, 2);
   const items = products.map((p, i) => ({ sku_id: p.sku_id, quantity: i + 1, expected_price_cents: p.price_cents }));
   const write = { method: 'POST', cookie, scope };
@@ -377,7 +403,7 @@ async function checkoutHistorySmoke() {
   const a = await buyer();
   const b = await buyer();
   const products = JSON.parse((await expect(200, '/products')).body);
-  const p = products.find((product) => product.sku_id.startsWith('SHOP-') && !product.campaign_only && product.available >= 5);
+  const p = products.find((product) => demoCheckoutSKUs.has(product.sku_id) && !product.campaign_only && product.available >= 5);
   assert.ok(p, 'Run the history smoke against rehearsal inventory with at least 5 units.');
   async function create(identity) {
     const items = [{ sku_id: p.sku_id, quantity: 1, expected_price_cents: p.price_cents }];

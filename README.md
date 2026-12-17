@@ -59,7 +59,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 
 在 [本机 HTTPS 演练](https://localhost:18443/) 启动后，使用两个浏览器会话：
 
-1. 商户注册并登录，打开「商户工作台」。填写商品、展示价、首场库存、开场延迟和时长，点击「上架商品」。
+1. 商户注册并登录，打开「商户工作台」。填写商品、价格与库存，选择「普通商品」直接进商城购物车，或选择「秒杀商品」再填写首场开抢时间和时长。
 2. 另一个会话用访客或普通用户，从商城按商品名或店铺名搜索，打开详情并抢购。到「我的订单」模拟确认。
 3. 商户点击「刷新工作台」，店铺订单中可看到已成交记录；换另一个商户看不到该商品的管理入口和订单，也不能替这件商品开场。
 
@@ -67,12 +67,12 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 
 | 场景 | 设计 | 入口 |
 | --- | --- | --- |
-| 商户上架 | 从会话取店铺身份；商品、库存和首场活动在一个事务创建 | [`httpapi/merchant.go`](internal/httpapi/merchant.go)、[`repository/merchant.go`](internal/repository/merchant.go) |
+| 商户上架 | 从会话取店铺身份；商品和库存用一个事务创建，仅秒杀商品同时创建首场活动 | [`httpapi/merchant.go`](internal/httpapi/merchant.go)、[`repository/merchant.go`](internal/repository/merchant.go) |
 | 商户并发开下一场 | 同 SKU 锁库存行，锁内读取 MySQL 时间并查重；上一轮仍有预占或未结束时拒绝；加库存与新建场次同事务 | [`repository/merchant.go`](internal/repository/merchant.go) |
 | 秒杀库存与重复请求 | Go channel 做准入，Redis 限频；MySQL 按买家与请求键去重、条件更新库存，事务写入订单 | [`httpapi/admission.go`](internal/httpapi/admission.go)、[`repository/mysql.go`](internal/repository/mysql.go) |
 | 确认和过期回补 | 两条路径按同一订单行锁竞争，只有一次状态变化能移动预占库存 | [`repository/lifecycle.go`](internal/repository/lifecycle.go)、[`expiry/worker.go`](internal/expiry/worker.go) |
 
-商户目前经营秒杀专场，不管理普通商品。商城搜索基于已加载货架，在作品集规模使用；不做真实支付或配送。
+商户支持普通商品和秒杀商品；普通商品可由买家购物车购买，但不能开启秒杀场次。商城搜索基于已加载货架，在作品集规模使用；不做真实支付或配送。
 
 ### 升级已有的本地数据库
 
@@ -100,7 +100,7 @@ Get-Content -Raw -Encoding utf8 db/init/011_checkout_cancellation.sql | docker c
 部署版首页点击「登录 / 注册」，选择「注册用户」或「注册商户」，注册成功后登录。两类账号共用登录入口，用户名唯一且不区分大小写。请使用独立的演示密码，不要使用其他网站的密码。
 
 - **普通用户**：可抢购、模拟确认并在另一浏览器登录后查看自己的订单。
-- **商户**：注册时填写店铺名，登录默认进入「商户工作台」。可上架并开首场、在前场结束且无预占订单后追加库存及开启下一场、查看本店最近 30 笔秒杀订单。商户账号不能抢购，也不能管理其他店铺或平台自营商品。
+- **商户**：注册时填写店铺名，登录默认进入「商户工作台」。可上架普通商品或附带首场活动的秒杀商品；秒杀商品可在前场结束且无预占订单后追加库存及开启下一场、查看本店最近 30 笔秒杀订单。商户账号不能抢购，也不能管理其他店铺或平台自营商品。
 - **访客**：仍可免注册抢购，访客订单不合并到账号。退出登录会撤销当前会话，不影响另一浏览器中独立登录的会话。
 
 Docker 部署版默认开启账号（`STOREFRONT_ACCOUNTS=1`）；普通 HTTP 开发版保留买家切换，不提供账号注册。密码使用随机盐和 Argon2id；账号使用 7 天有效的独立会话 Cookie，HTTPS 下为 `Secure`、`HttpOnly`，MySQL 只存令牌摘要。注册/登录由 Redis 按来源限频，登录也按用户名限频。这是演示账号，不收手机号、邮箱或实名资料，没有密码找回。

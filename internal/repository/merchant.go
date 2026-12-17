@@ -39,6 +39,10 @@ func (r *MySQL) PublishMerchantProduct(ctx context.Context, owner uint64, produc
             VALUES (?, ?, ?, ?, ?, 100, ?)`, product.SKUID, product.Name, product.Description, product.Category, product.PriceCents, owner).Error; err != nil {
 			return err
 		}
+		product.StoreName = account.StoreName
+		if !product.CampaignOnly {
+			return nil
+		}
 		var now time.Time
 		if err := tx.Raw("SELECT UTC_TIMESTAMP(6)").Row().Scan(&now); err != nil {
 			return err
@@ -47,7 +51,7 @@ func (r *MySQL) PublishMerchantProduct(ctx context.Context, owner uint64, produc
 		if err := tx.Table("campaigns").Create(&campaign).Error; err != nil {
 			return err
 		}
-		product.Campaign, product.StoreName = &campaign, account.StoreName
+		product.Campaign = &campaign
 		return nil
 	})
 	if err != nil {
@@ -79,6 +83,9 @@ func (r *MySQL) OpenMerchantRound(ctx context.Context, owner uint64, sku string,
 		var stock order.Inventory
 		if err := tx.Table("inventory").Clauses(clause.Locking{Strength: "UPDATE"}).Where("sku_id = ?", sku).Take(&stock).Error; err != nil {
 			return err
+		}
+		if !stock.CampaignOnly {
+			return order.ErrMerchantRegularProduct
 		}
 		var state struct {
 			CheckedAt time.Time
