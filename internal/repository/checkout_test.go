@@ -325,6 +325,9 @@ func TestMySQLCheckoutCancellation(t *testing.T) {
 	if one.err != nil || two.err != nil || !reflect.DeepEqual(one.CheckoutOrder, two.CheckoutOrder) || one.Status != order.CheckoutCancelled || one.CancelledAt == nil || one.CancelledAt.Before(purchase.CreatedAt) || one.ShippedAt != nil || one.ReceivedAt != nil || one.TotalCents != purchase.TotalCents || !reflect.DeepEqual(one.Items, purchase.Items) {
 		t.Fatalf("two equal cancellations preserving snapshot expected: %+v %+v", one, two)
 	}
+	if detail, err := b.Get(ctx, buyer, purchase.ID); err != nil || !reflect.DeepEqual(detail, one.CheckoutOrder) {
+		t.Fatalf("cancelled detail: %+v %v", detail, err)
+	}
 	if _, err := b.Receive(ctx, buyer, purchase.ID); !errors.Is(err, order.ErrCheckoutNotShipped) {
 		t.Fatalf("cancelled order could be received: %v", err)
 	}

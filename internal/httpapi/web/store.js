@@ -925,6 +925,62 @@ async function changeCheckout(id, button, action) {
     busy(false);
   }
 }
+let checkoutDetailRevision = 0;
+function clearCheckoutDetail() {
+  checkoutDetailRevision++;
+  const dialog = $('checkout-detail-dialog');
+  if (dialog.open) dialog.close();
+  delete dialog.dataset.id;
+  for (const id of ['checkout-detail-title', 'checkout-detail-status', 'checkout-detail-events', 'checkout-detail-items', 'checkout-detail-total']) {
+    $(id).replaceChildren();
+  }
+  $('checkout-detail-body').hidden = true;
+}
+function openCheckoutDetail(id) {
+  if (!onOrders() || !canCart()) return;
+  const dialog = $('checkout-detail-dialog');
+  dialog.dataset.id = id;
+  $('checkout-detail-title').textContent = `普通订单 #${id}`;
+  dialog.showModal();
+  refreshCheckoutDetail();
+}
+async function refreshCheckoutDetail() {
+  const dialog = $('checkout-detail-dialog');
+  if (!dialog.open || !onOrders() || !canCart()) return;
+  const id = dialog.dataset.id, owner = scope(), revision = ++checkoutDetailRevision;
+  const current = () => dialog.open && onOrders() && owner === scope() && revision === checkoutDetailRevision;
+  const feedback = $('checkout-detail-feedback'), reload = $('checkout-detail-refresh');
+  $('checkout-detail-body').hidden = true;
+  reload.disabled = true;
+  feedback.textContent = '正在读取订单详情…';
+  try {
+    const { data: o } = await api(`/checkout/orders/${encodeURIComponent(id)}`, { identity: identity() });
+    if (!current()) return;
+    $('checkout-detail-status').textContent = checkoutStatuses[o.status]?.[0] ?? '状态未知';
+    const times = [['下单', o.created_at], ['发货', o.shipped_at], ['签收', o.received_at], ['取消', o.cancelled_at]];
+    $('checkout-detail-events').replaceChildren(...times.filter(([, at]) => at).map(([label, at]) => {
+      const entry = element('li');
+      const time = element('time', '', new Date(at).toLocaleString('zh-CN'));
+      time.dateTime = at;
+      entry.append(element('strong', '', label), time);
+      return entry;
+    }));
+    $('checkout-detail-items').replaceChildren(...o.items.map((i) => {
+      const entry = element('li');
+      entry.append(element('strong', '', i.name), element('span', 'small muted', `${price.format(i.unit_price_cents / 100)} / 件 × ${i.quantity}`),
+        element('span', 'small', `商品小计 ${price.format(i.unit_price_cents * i.quantity / 100)}`));
+      return entry;
+    }));
+    $('checkout-detail-total').textContent = price.format(o.total_cents / 100);
+    $('checkout-detail-body').hidden = false;
+    feedback.textContent = '';
+  } catch (err) {
+    if (current() && !sessionChanged(err)) feedback.textContent = message(err);
+  } finally {
+    if (current()) reload.disabled = false;
+  }
+}
+$('checkout-detail-refresh').addEventListener('click', refreshCheckoutDetail);
 async function refreshCheckouts({ quiet = false } = {}) {
   if (!canCart() || !onOrders()) return;
   const activeScope = scope();
@@ -954,7 +1010,11 @@ async function refreshCheckouts({ quiet = false } = {}) {
         const progressedAt = o.cancelled_at ?? o.received_at ?? o.shipped_at;
         details.append(element('p', 'small muted', progressedAt ? `${hint} ${new Date(progressedAt).toLocaleString('zh-CN')}` : hint));
         const amount = element('div', 'order-actions');
-        amount.append(element('span', 'tag', label), element('strong', 'price', price.format(o.total_cents / 100)));
+        const inspect = element('button', 'button secondary', '查看详情');
+        inspect.type = 'button';
+        inspect.setAttribute('aria-label', `查看详情：普通订单 #${o.id}`);
+        inspect.addEventListener('click', () => openCheckoutDetail(o.id));
+        amount.append(element('span', 'tag', label), element('strong', 'price', price.format(o.total_cents / 100)), inspect);
         if (o.status === 'shipped') {
           const button = element('button', 'button primary', '确认收货');
           button.type = 'button';
@@ -1003,6 +1063,7 @@ function route() {
     if (active) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   if (onOrders()) { refresh('orders'); refreshCheckouts(); window.scrollTo(0, 0); }
+  else if ($('checkout-detail-dialog').open) clearCheckoutDetail();
   if (onCart()) { renderCart(); window.scrollTo(0, 0); }
   if (onMerchant()) { renderMerchant(); window.scrollTo(0, 0); }
   if (storeChanged && !$('shop').hidden && location.hash !== '#catalog') {
@@ -1096,6 +1157,7 @@ async function initializeSession({ landing = false } = {}) {
   if ($('detail').open) $('detail').close();
   if ($('checkout-cancel-dialog').open) $('checkout-cancel-dialog').close();
   pendingCheckoutCancellation = null;
+  clearCheckoutDetail();
   resetCheckoutHistory();
   $('cart-info').textContent = '';
   clearOrders(); updateAccount();

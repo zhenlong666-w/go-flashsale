@@ -68,6 +68,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 | 场景 | 设计 | 入口 |
 | --- | --- | --- |
 | 商户上架 | 从会话取店铺身份；商品和库存用一个事务创建，仅秒杀商品同时创建首场活动 | [`httpapi/merchant.go`](internal/httpapi/merchant.go)、[`repository/merchant.go`](internal/repository/merchant.go) |
+| 买家普通订单详情 | `GET /checkout/orders/:id` 按当前访客或用户会话读取本人的订单与不可变成交快照；不按当前货架重算价格。其他买家与不存在的订单同为 `404`，商户只能看自己店铺的订单切片。 | [`httpapi/checkout.go`](internal/httpapi/checkout.go)、[`repository/checkout.go`](internal/repository/checkout.go) |
 | 跨店购物车的商户视图 | `GET /merchant/checkout-orders` 只返回会话店铺的商品快照与本店小计，不返回买家身份、整单金额或其他店铺商品；状态仍是整单状态 | [`repository/merchant.go`](internal/repository/merchant.go) |
 | 普通商品补库存 | `POST /merchant/products/:sku/restocks`，`Idempotency-Key` + `{ "quantity": 6 }`。仅本店普通 SKU；首次 `201`、同键同数量 `200`、不同数量 `409`。`available_after` 是原操作回执，不等于当前可购量。 | [`repository/merchant.go`](internal/repository/merchant.go)、[真库并发测试](internal/repository/merchant_restock_test.go) |
 | 普通商品改价 | `PUT /merchant/products/:sku/price`，传 `expected_price_cents` 和 `price_cents`。仅本店普通 SKU；原价不同返回 `409 price_changed`，前端刷新再编辑。历史订单仍读价格快照；改价结果未知时先查当前价，不自动重放。 | [`repository/merchant.go`](internal/repository/merchant.go)、[并发改价测试](internal/repository/merchant_price_test.go) |

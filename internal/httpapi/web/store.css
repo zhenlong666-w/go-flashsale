@@ -240,3 +240,9 @@ dialog::backdrop { background: #20130faa; }
 .checkout-toolbar select { padding: 8px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
 .checkout-pages { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .checkout-pages button { padding: 7px 10px; }
+.checkout-detail h3 { margin-top: 16px; font-size: 16px; }
+.checkout-detail :is(ol, ul) { display: grid; gap: 6px; padding: 0; margin: 8px 0; list-style: none; }
+.checkout-detail li { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: baseline; justify-content: space-between; padding: 8px 10px; background: var(--paper); border-radius: 8px; overflow-wrap: anywhere; }
+.checkout-detail time { color: var(--muted); font-size: 14px; }
+.checkout-detail-total { display: flex; gap: 8px; justify-content: space-between; align-items: baseline; margin: 14px 0 8px; }
+#checkout-detail-refresh { margin-top: 14px; }

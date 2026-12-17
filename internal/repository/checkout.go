@@ -130,6 +130,23 @@ func (r *MySQL) ListCheckouts(ctx context.Context, buyer uint64, query order.Che
 	return rows, next, checkoutItems(db, rows)
 }
 
+func (r *MySQL) GetCheckout(ctx context.Context, buyerID, id uint64) (order.CheckoutOrder, error) {
+	db := r.db.WithContext(ctx)
+	orders := make([]order.CheckoutOrder, 1)
+	if err := db.Table("checkout_orders").Select(checkoutColumns).Where("buyer_id = ? AND id = ?", buyerID, id).Take(&orders[0]).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return order.CheckoutOrder{}, order.ErrOrderNotFound
+		}
+		return order.CheckoutOrder{}, err
+	}
+	// Order items are immutable. Reading them after the owned order needs
+	// neither a write lock nor a join against mutable product data.
+	if err := checkoutItems(db, orders); err != nil {
+		return order.CheckoutOrder{}, err
+	}
+	return orders[0], nil
+}
+
 // ShipDueCheckouts reads an indexed, bounded candidate batch without locks.
 // It then takes write locks by primary key (like cancellation), not by the
 // shipment queue index. Recheck eligibility at write time: the candidate read

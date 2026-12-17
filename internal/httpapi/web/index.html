@@ -203,6 +203,21 @@
       </div>
     </form>
   </dialog>
+  <dialog id="checkout-detail-dialog" aria-labelledby="checkout-detail-title">
+    <form method="dialog" class="dialog-close"><button aria-label="关闭订单详情">×</button></form>
+    <div class="detail-copy checkout-detail">
+      <p class="eyebrow">普通订单详情</p><h2 id="checkout-detail-title"></h2>
+      <p id="checkout-detail-feedback" class="feedback" role="status"></p>
+      <div id="checkout-detail-body" hidden>
+        <p id="checkout-detail-status" class="tag"></p>
+        <h3>履约记录</h3><ol id="checkout-detail-events"></ol>
+        <h3>成交明细</h3><ul id="checkout-detail-items"></ul>
+        <p class="checkout-detail-total">订单总价 <strong id="checkout-detail-total" class="price"></strong></p>
+        <p class="small muted">以上为下单时的商品与价格，演示订单未产生扣款。</p>
+      </div>
+      <button type="button" class="secondary" id="checkout-detail-refresh">刷新订单详情</button>
+    </div>
+  </dialog>
   <dialog id="checkout-cancel-dialog" aria-labelledby="checkout-cancel-title" aria-describedby="checkout-cancel-copy">
     <form method="dialog" class="detail-copy">
       <h2 id="checkout-cancel-title">取消普通订单</h2>

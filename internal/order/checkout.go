@@ -58,6 +58,7 @@ type CheckoutQuery struct {
 type CheckoutRepository interface {
 	Checkout(context.Context, uint64, []CartLine, Idempotency) (CheckoutOrder, bool, error)
 	ListCheckouts(context.Context, uint64, CheckoutQuery) ([]CheckoutOrder, uint64, error)
+	GetCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 	ReceiveCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 	CancelCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 }
@@ -97,6 +98,13 @@ func (s *CheckoutService) List(ctx context.Context, buyerID uint64, query Checko
 		query.Limit = MaxCheckoutPage
 	}
 	return s.repo.ListCheckouts(ctx, buyerID, query)
+}
+
+func (s *CheckoutService) Get(ctx context.Context, buyerID, id uint64) (CheckoutOrder, error) {
+	if buyerID == 0 || id == 0 {
+		return CheckoutOrder{}, ErrInvalidOrder
+	}
+	return s.repo.GetCheckout(ctx, buyerID, id)
 }
 
 func (s *CheckoutService) Receive(ctx context.Context, buyerID, id uint64) (CheckoutOrder, error) {

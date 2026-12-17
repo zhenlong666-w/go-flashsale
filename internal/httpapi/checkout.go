@@ -30,7 +30,7 @@ func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read
 		}
 		c.JSON(http.StatusOK, rows)
 	})
-	action := func(apply func(context.Context, uint64, uint64) (order.CheckoutOrder, error)) gin.HandlerFunc {
+	withCheckoutID := func(apply func(context.Context, uint64, uint64) (order.CheckoutOrder, error)) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 			if err != nil || id == 0 {
@@ -47,8 +47,9 @@ func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read
 			c.JSON(http.StatusOK, result)
 		}
 	}
-	api.POST("/checkout/orders/:id/receive", write, limit, action(service.Receive))
-	api.POST("/checkout/orders/:id/cancel", write, limit, action(service.Cancel))
+	api.GET("/checkout/orders/:id", read, withCheckoutID(service.Get))
+	api.POST("/checkout/orders/:id/receive", write, limit, withCheckoutID(service.Receive))
+	api.POST("/checkout/orders/:id/cancel", write, limit, withCheckoutID(service.Cancel))
 	api.POST("/checkout/orders", write, limit, admit, limitOrder, func(c *gin.Context) {
 		keys := c.Request.Header.Values("Idempotency-Key")
 		if len(keys) != 1 || keys[0] == "" {

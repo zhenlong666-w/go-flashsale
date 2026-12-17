@@ -314,6 +314,13 @@ async function merchantSmoke() {
   const receipt = JSON.parse((await expect(201, '/checkout/orders', options(uCookie, buy))).body);
   assert.equal(receipt.items.length, 3);
   assert.equal(receipt.total_cents, 9948);
+  const receiptPath = `/checkout/orders/${receipt.id}`;
+  const detail = await expect(200, receiptPath, options(uCookie));
+  assert.equal(detail.headers['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(detail.body).items, receipt.items);
+  assert.equal(JSON.parse(detail.body).total_cents, 9948);
+  const notBuyer = await expect(403, receiptPath, options(aCookie));
+  assert.equal(JSON.parse(notBuyer.body).error, 'buyer_role_required');
   const shopOrders = async (cookie) => JSON.parse((await expect(200, '/merchant/checkout-orders', options(cookie))).body);
   for (const [cookie, sku, name, quantity, unit_price_cents] of [
     [aCookie, regular.sku_id, regularBody.name, 2, 2599], [bCookie, other.sku_id, otherBody.name, 1, 850],
@@ -432,6 +439,9 @@ async function priceSmoke() {
   const originalReceipt = JSON.parse((await expect(200, '/checkout/orders', initial)).body);
   assert.equal(originalReceipt.id, original.id);
   assert.deepEqual(originalReceipt.items, original.items);
+  const detail = JSON.parse((await expect(200, `/checkout/orders/${original.id}`, { cookie: buyer })).body);
+  assert.deepEqual(detail.items, original.items);
+  assert.equal(detail.total_cents, 1000);
   const history = JSON.parse((await expect(200, '/checkout/orders', { cookie: buyer })).body);
   assert.deepEqual(history.find(o => o.id === original.id)?.items, original.items);
   await setListed(true);
@@ -468,7 +478,16 @@ async function checkoutSmoke() {
   assert.deepEqual(order.items.map((item) => item.name).sort(), products.map((product) => product.name).sort());
   const replay = JSON.parse((await expect(200, path, { ...options, json: { items: [...items].reverse() } })).body);
   assert.deepEqual(replay, order);
-  const receive = `${path}/${order.id}/receive`;
+  const detail = `${path}/${order.id}`;
+  await expect(401, detail);
+  const foreignReceipt = await expect(404, detail, { cookie: other });
+  const missing = await expect(404, `${path}/18446744073709551615`, { cookie });
+  assert.equal(foreignReceipt.body, missing.body);
+  assert.equal(JSON.parse(missing.body).error, 'order_not_found');
+  await expect(409, detail, { cookie, scope: 'stale-scope' });
+  for (const id of ['0', 'not-an-id', '18446744073709551616']) await expect(400, `${path}/${id}`, { cookie });
+  assert.deepEqual(JSON.parse((await expect(200, detail, { cookie, scope })).body), order);
+  const receive = `${detail}/receive`;
   const sign = { method: 'POST', cookie, scope };
   const early = await expect(409, receive, sign);
   assert.equal(JSON.parse(early.body).error, 'checkout_not_shipped');
@@ -483,6 +502,7 @@ async function checkoutSmoke() {
     else await sleep(1000);
   }
   assert.ok(shipped?.shipped_at, 'Go worker did not ship the due order');
+  assert.deepEqual(JSON.parse((await expect(200, detail, { cookie, scope })).body), shipped);
   assert.ok(Date.parse(shipped.shipped_at) - Date.parse(order.created_at) >= 15_000);
   const conflict = await expect(409, path, { ...options, json: { items: items.slice(0, 1) } });
   assert.equal(JSON.parse(conflict.body).error, 'idempotency_conflict');
@@ -497,9 +517,10 @@ async function checkoutSmoke() {
   assert.deepEqual(JSON.parse((await expect(200, receive, sign)).body), received);
   assert.deepEqual(JSON.parse((await expect(200, path, options)).body), received);
   assert.deepEqual(JSON.parse((await expect(200, path, { cookie, scope })).body), [received]);
+  assert.deepEqual(JSON.parse((await expect(200, detail, { cookie, scope })).body), received);
   const latest = JSON.parse((await expect(200, '/products')).body);
   for (const p of products) assert.equal(latest.find((q) => q.sku_id === p.sku_id).available, p.available - 1);
-  console.log('HTTPS checkout verified: two-SKU purchase, rejection, replay, exact inventory, isolated history, automatic shipment, and idempotent receipt.');
+  console.log('HTTPS checkout verified: two-SKU purchase, rejection, replay, exact inventory, isolated history, automatic shipment, idempotent receipt and authenticated order detail.');
 }
 
 async function cancellationSmoke() {

@@ -133,6 +133,13 @@ func TestMySQLMerchantListing(t *testing.T) {
 	if err != nil || !replay || again.ID != original.ID || !slices.Equal(again.Items, original.Items) {
 		t.Fatalf("replay while delisted: %+v %v %v", again, replay, err)
 	}
+	detail, err := checkout.Get(ctx, buyer, original.ID)
+	if err != nil || detail.TotalCents != original.TotalCents || !slices.Equal(detail.Items, original.Items) {
+		t.Fatalf("order detail after delisting: %+v %v", detail, err)
+	}
+	if _, err := checkout.Get(ctx, buyer+1, original.ID); !errors.Is(err, order.ErrOrderNotFound) {
+		t.Fatalf("foreign buyer saw order detail: %v", err)
+	}
 	history, _, err := checkout.List(ctx, buyer, order.CheckoutQuery{})
 	if err != nil || !slices.ContainsFunc(history, func(o order.CheckoutOrder) bool { return o.ID == original.ID && slices.Equal(o.Items, original.Items) }) {
 		t.Fatalf("buyer history: %+v %v", history, err)
