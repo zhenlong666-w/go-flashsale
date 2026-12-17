@@ -28,9 +28,26 @@ type orderItemRow struct {
 	Quantity int64
 }
 
-func (r *MySQL) Reserve(ctx context.Context, req order.Request) (order.Reservation, error) {
+func (r *MySQL) Reserve(ctx context.Context, req order.Request, idem order.Idempotency) (order.Reservation, bool, error) {
 	row := orderRow{BuyerID: req.BuyerID, Status: order.Pending}
+	var result order.Reservation
+	var replay bool
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if idem.Key != "" {
+			existing, err := lockRequest(tx, req.BuyerID, idem)
+			if err != nil {
+				return err
+			}
+			if existing != nil {
+				row, err := findOrder(tx, *existing)
+				if err != nil {
+					return err
+				}
+				// Matching normalized items are immutable; return current order status.
+				result, replay = toReservation(row, req.Items), true
+				return nil
+			}
+		}
 		for _, item := range req.Items {
 			result := tx.Exec(`UPDATE inventory SET available = available - ?, reserved = reserved + ?
 				WHERE sku_id = ? AND available >= ?`, item.Quantity, item.Quantity, item.SKUID, item.Quantity)
@@ -58,12 +75,22 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request) (order.Reservati
 		if err := tx.Table("order_items").Create(&items).Error; err != nil {
 			return fmt.Errorf("insert order items: %w", err)
 		}
+		if idem.Key != "" {
+			update := tx.Exec("UPDATE order_requests SET order_id = ? WHERE buyer_id = ? AND request_key = ? AND order_id IS NULL", row.ID, req.BuyerID, idem.Key)
+			if update.Error != nil {
+				return update.Error
+			}
+			if update.RowsAffected != 1 {
+				return fmt.Errorf("could not link request to order %d", row.ID)
+			}
+		}
+		result = toReservation(row, req.Items)
 		return nil
 	})
 	if err != nil {
-		return order.Reservation{}, err
+		return order.Reservation{}, false, err
 	}
-	return toReservation(row, req.Items), nil
+	return result, replay, nil
 }
 
 func (r *MySQL) Inventory(ctx context.Context, sku string) (order.Inventory, error) {

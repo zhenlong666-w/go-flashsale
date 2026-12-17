@@ -30,9 +30,22 @@ func New(service *order.Service) *gin.Engine {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		defer cancel()
-		reservation, err := service.Reserve(ctx, req)
+		keys := c.Request.Header.Values("Idempotency-Key")
+		var key string
+		if len(keys) != 0 {
+			if len(keys) != 1 || keys[0] == "" {
+				fail(c, http.StatusBadRequest, "invalid_idempotency_key")
+				return
+			}
+			key = keys[0]
+		}
+		reservation, replay, err := service.Reserve(ctx, req, key)
 		if err != nil {
 			handleError(c, err)
+			return
+		}
+		if replay {
+			c.JSON(http.StatusOK, reservation)
 			return
 		}
 		c.JSON(http.StatusCreated, reservation)
@@ -75,6 +88,8 @@ func handleError(c *gin.Context, err error) {
 		fail(c, http.StatusBadRequest, "invalid_request")
 	case errors.Is(err, order.ErrOutOfStock):
 		fail(c, http.StatusConflict, "stock_unavailable")
+	case errors.Is(err, order.ErrIdempotencyConflict):
+		fail(c, http.StatusConflict, "idempotency_conflict")
 	case errors.Is(err, order.ErrOrderExpired):
 		fail(c, http.StatusConflict, "order_expired")
 	case errors.Is(err, order.ErrOrderNotFound):

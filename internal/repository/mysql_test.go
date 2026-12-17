@@ -56,6 +56,7 @@ func TestMySQLReservation(t *testing.T) {
 	_, second := open()
 	client := &http.Client{Timeout: 12 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
+	verifyIdempotency(t, db, client, first.URL, second.URL)
 
 	t.Run("100 requests across two API instances compete for one unit", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 1)
@@ -232,12 +233,20 @@ type response struct {
 	err    error
 }
 
-func reserve(client *http.Client, url string, buyer uint64, items []order.Item) response {
+func reserve(client *http.Client, url string, buyer uint64, items []order.Item, key ...string) response {
 	body, err := json.Marshal(order.Request{BuyerID: buyer, Items: items})
 	if err != nil {
 		return response{err: err}
 	}
-	res, err := client.Post(url+"/orders", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, url+"/orders", bytes.NewReader(body))
+	if err != nil {
+		return response{err: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if len(key) != 0 {
+		req.Header.Set("Idempotency-Key", key[0])
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return response{err: err}
 	}
@@ -256,6 +265,9 @@ func fixtures(t *testing.T, db *gorm.DB, quantities ...int) (uint64, []string) {
 	skus := make([]string, 0, len(quantities))
 	t.Cleanup(func() {
 		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("DELETE FROM order_requests WHERE buyer_id = ?", buyer).Error; err != nil {
+				return err
+			}
 			if err := tx.Exec("DELETE i FROM order_items i JOIN orders o ON i.order_id = o.id WHERE o.buyer_id = ?", buyer).Error; err != nil {
 				return err
 			}

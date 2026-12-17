@@ -2,6 +2,8 @@ package order
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"sort"
@@ -9,12 +11,14 @@ import (
 )
 
 var (
-	ErrInvalidOrder  = errors.New("invalid order")
-	ErrOutOfStock    = errors.New("stock unavailable")
-	ErrNotFound      = errors.New("sku not found")
-	ErrOrderNotFound = errors.New("order not found")
-	ErrOrderExpired  = errors.New("order expired")
-	skuFormat        = regexp.MustCompile(`^[A-Z0-9_-]{1,48}$`)
+	ErrInvalidOrder        = errors.New("invalid order")
+	ErrOutOfStock          = errors.New("stock unavailable")
+	ErrNotFound            = errors.New("sku not found")
+	ErrOrderNotFound       = errors.New("order not found")
+	ErrOrderExpired        = errors.New("order expired")
+	ErrIdempotencyConflict = errors.New("idempotency key already used for different items")
+	requestKeyFormat       = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
+	skuFormat              = regexp.MustCompile(`^[A-Z0-9_-]{1,48}$`)
 )
 
 const (
@@ -31,6 +35,13 @@ type Item struct {
 type Request struct {
 	BuyerID uint64 `json:"buyer_id"`
 	Items   []Item `json:"items"`
+}
+
+// Idempotency is scoped to the authenticated buyer in a real application.
+// Here BuyerID is a request field for local demonstration only.
+type Idempotency struct {
+	Key    string
+	Digest [sha256.Size]byte
 }
 
 type Reservation struct {
@@ -51,7 +62,7 @@ type Inventory struct {
 
 // Repository receives validated items sorted by SKU; Reserve is atomic.
 type Repository interface {
-	Reserve(ctx context.Context, req Request) (Reservation, error)
+	Reserve(ctx context.Context, req Request, idem Idempotency) (Reservation, bool, error)
 	Inventory(ctx context.Context, sku string) (Inventory, error)
 	Get(ctx context.Context, id uint64) (Reservation, error)
 	Confirm(ctx context.Context, id uint64) (Reservation, error)
@@ -61,12 +72,23 @@ type Service struct{ repo Repository }
 
 func NewService(repo Repository) *Service { return &Service{repo: repo} }
 
-func (s *Service) Reserve(ctx context.Context, req Request) (Reservation, error) {
+func (s *Service) Reserve(ctx context.Context, req Request, key string) (Reservation, bool, error) {
 	normalized, err := normalize(req)
 	if err != nil {
-		return Reservation{}, err
+		return Reservation{}, false, err
 	}
-	return s.repo.Reserve(ctx, normalized)
+	var idem Idempotency
+	if key != "" {
+		if !requestKeyFormat.MatchString(key) {
+			return Reservation{}, false, ErrInvalidOrder
+		}
+		data, err := json.Marshal(normalized.Items)
+		if err != nil {
+			return Reservation{}, false, err
+		}
+		idem = Idempotency{Key: key, Digest: sha256.Sum256(data)}
+	}
+	return s.repo.Reserve(ctx, normalized, idem)
 }
 
 func (s *Service) Inventory(ctx context.Context, sku string) (Inventory, error) {

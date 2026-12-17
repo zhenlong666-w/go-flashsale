@@ -39,11 +39,16 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 
 ### 升级已有的本地数据库
 
-新数据卷会自动按序执行 SQL。如果从第 1 步升级且保留旧数据卷，先停旧 API，再执行一次 `002`（已经执行过就不要重跑）：
+新数据卷会自动按序执行 SQL。如果保留旧数据卷，先停旧 API，再按顺序补执行尚未应用的 SQL（已经执行过就不要重跑）：
 
 ```powershell
 Get-Content -Raw db/init/002_order_expiry.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
+Get-Content -Raw db/init/003_order_idempotency.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
 ```
+
+## 下单幂等
+
+客户端重试时可在 `POST /orders` 加 `Idempotency-Key`，如 `-Headers @{ 'Idempotency-Key' = 'checkout-42' }`。同一买家、同一 Key、相同商品和数量会返回原订单（首次 `201`，重试 `200`）；同 Key 改请求内容返回 `409 idempotency_conflict`。SKU 顺序或拆行不影响判断。缺货等回滚不会消耗 Key，不带 Key 的请求不享受重试去重。
 
 ## 运行验收测试
 
@@ -59,6 +64,8 @@ go test -count=1 -v ./...
 
 - 多次确认和清理交叉执行、锁等待跨过截止时间、过期后启动新清理器，验证库存不重复变动。
 
+- 两个服务并发收到同一 Key，断言只创建一笔订单；再验证改请求内容冲突、缺货回滚不消耗 Key。
+
 ## 先读这三处
 
 1. `internal/httpapi/router.go`：读取参数、管理请求超时、将业务错误映射为 HTTP 状态。
@@ -67,5 +74,4 @@ go test -count=1 -v ./...
 
 ## 下一步
 
-- 第 3 步：下单幂等；同一请求重试，不能再次预占。
 - 第 4 步：单 SKU 限量活动、开抢时间和每人限购，随后再加入限流与压测。
