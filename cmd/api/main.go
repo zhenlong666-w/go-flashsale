@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"flashsale/internal/httpapi"
+	"flashsale/internal/order"
+	"flashsale/internal/repository"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("api exited", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	dsn := os.Getenv("MYSQL_DSN")
+	if dsn == "" {
+		dsn = "flashsale:flashsale_dev@tcp(127.0.0.1:13307)/flashsale?parseTime=true&timeout=3s"
+	}
+	addr := os.Getenv("HTTP_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		return fmt.Errorf("open MySQL: %w", err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(20)
+	pool.SetMaxIdleConns(10)
+	pool.SetConnMaxLifetime(3 * time.Minute)
+
+	srv := &http.Server{
+		Addr: addr, Handler: httpapi.New(order.NewService(repository.NewMySQL(db))),
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "addr", addr)
+		done <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		stop()
+		shutdown, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdown)
+	}
+}

@@ -1,0 +1,90 @@
+package order
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"sort"
+	"time"
+)
+
+var (
+	ErrInvalidOrder = errors.New("invalid order")
+	ErrOutOfStock   = errors.New("stock unavailable")
+	ErrNotFound     = errors.New("sku not found")
+	skuFormat       = regexp.MustCompile(`^[A-Z0-9_-]{1,48}$`)
+)
+
+type Item struct {
+	SKUID    string `json:"sku_id"`
+	Quantity int64  `json:"quantity"`
+}
+
+type Request struct {
+	BuyerID uint64 `json:"buyer_id"`
+	Items   []Item `json:"items"`
+}
+
+type Reservation struct {
+	ID        uint64    `json:"id"`
+	BuyerID   uint64    `json:"buyer_id"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+	Items     []Item    `json:"items"`
+}
+
+type Inventory struct {
+	SKUID     string `json:"sku_id" gorm:"column:sku_id"`
+	Available int64  `json:"available"`
+	Reserved  int64  `json:"reserved"`
+	Sold      int64  `json:"sold"`
+}
+
+// Repository receives validated items sorted by SKU; Reserve is atomic.
+type Repository interface {
+	Reserve(ctx context.Context, req Request) (Reservation, error)
+	Inventory(ctx context.Context, sku string) (Inventory, error)
+}
+
+type Service struct{ repo Repository }
+
+func NewService(repo Repository) *Service { return &Service{repo: repo} }
+
+func (s *Service) Reserve(ctx context.Context, req Request) (Reservation, error) {
+	normalized, err := normalize(req)
+	if err != nil {
+		return Reservation{}, err
+	}
+	return s.repo.Reserve(ctx, normalized)
+}
+
+func (s *Service) Inventory(ctx context.Context, sku string) (Inventory, error) {
+	if !skuFormat.MatchString(sku) {
+		return Inventory{}, ErrInvalidOrder
+	}
+	return s.repo.Inventory(ctx, sku)
+}
+
+func normalize(req Request) (Request, error) {
+	const maxLines, maxQuantity = 50, 10000
+	if req.BuyerID == 0 || len(req.Items) == 0 || len(req.Items) > maxLines {
+		return Request{}, ErrInvalidOrder
+	}
+	quantities := make(map[string]int64, len(req.Items))
+	for _, item := range req.Items {
+		if !skuFormat.MatchString(item.SKUID) || item.Quantity < 1 || item.Quantity > maxQuantity {
+			return Request{}, ErrInvalidOrder
+		}
+		quantities[item.SKUID] += item.Quantity
+		if quantities[item.SKUID] > maxQuantity {
+			return Request{}, ErrInvalidOrder
+		}
+	}
+	req.Items = make([]Item, 0, len(quantities))
+	for sku, quantity := range quantities {
+		req.Items = append(req.Items, Item{SKUID: sku, Quantity: quantity})
+	}
+	// Every transaction acquires inventory row locks in the same order.
+	sort.Slice(req.Items, func(i, j int) bool { return req.Items[i].SKUID < req.Items[j].SKUID })
+	return req, nil
+}
