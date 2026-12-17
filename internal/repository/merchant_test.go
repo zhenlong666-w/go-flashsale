@@ -10,6 +10,7 @@ import (
 
 	"flashsale/internal/order"
 	"flashsale/internal/repository"
+	"gorm.io/gorm"
 )
 
 func TestMySQLMerchantRounds(t *testing.T) {
@@ -18,28 +19,7 @@ func TestMySQLMerchantRounds(t *testing.T) {
 	a, b := repository.NewMySQL(db), repository.NewMySQL(db2)
 	sa, sb := order.NewMerchantService(a), order.NewMerchantService(b)
 	ctx := t.Context()
-	createOwner := func(label string) uint64 {
-		t.Helper()
-		var nonce [8]byte
-		if _, err := rand.Read(nonce[:]); err != nil {
-			t.Fatal(err)
-		}
-		name := fmt.Sprintf("it_%s_%x", label, nonce)
-		if err := db.Exec("INSERT INTO accounts (username, role, store_name, password_hash) VALUES (?, 'merchant', 'Integration Shop', ?)", name, make([]byte, 48)).Error; err != nil {
-			t.Fatal(err)
-		}
-		var id uint64
-		if err := db.Raw("SELECT id FROM accounts WHERE username = ?", name).Row().Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := db.Exec("DELETE FROM accounts WHERE id = ?", id).Error; err != nil {
-				t.Error(err)
-			}
-		})
-		return id
-	}
-	owner, other := createOwner("a"), createOwner("b")
+	owner, other := createMerchant(t, db, "a"), createMerchant(t, db, "b")
 	req := order.MerchantRoundRequest{DurationMinutes: 10, Stock: 1}
 	product, err := sa.Publish(ctx, owner, order.MerchantProductRequest{
 		Name: "测试商品", Description: "并发开场验证", Category: "数码", PriceCents: 999,
@@ -164,6 +144,111 @@ func TestMySQLMerchantRounds(t *testing.T) {
 			t.Fatalf("opposite pool reads invalid regular listing: %+v", row)
 		}
 	}
+}
+
+func TestMySQLMerchantCheckoutSlices(t *testing.T) {
+	db, _, _ := mysqlTestAPI(t, 0)
+	db2, _, _ := mysqlTestAPI(t, 0)
+	a := order.NewMerchantService(repository.NewMySQL(db))
+	b := order.NewMerchantService(repository.NewMySQL(db2))
+	checkout := order.NewCheckoutService(repository.NewMySQL(db2))
+	ctx := t.Context()
+	owner, other, empty := createMerchant(t, db, "slice_a"), createMerchant(t, db, "slice_b"), createMerchant(t, db, "slice_c")
+	publish := func(id uint64, name string, cents uint) order.CartLine {
+		t.Helper()
+		p, err := a.Publish(ctx, id, order.MerchantProductRequest{
+			SaleType: "regular", Name: name, Category: "test", Description: "checkout fixture", PriceCents: cents,
+			MerchantRoundRequest: order.MerchantRoundRequest{Stock: 40},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			for _, query := range []string{"DELETE FROM products WHERE sku_id=?", "DELETE FROM inventory WHERE sku_id=?"} {
+				if err := db.Exec(query, p.SKUID).Error; err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		return order.CartLine{Item: order.Item{SKUID: p.SKUID, Quantity: 1}, ExpectedPriceCents: uint32(cents)}
+	}
+	x, y, z := publish(owner, "first snapshot", 900), publish(owner, "second snapshot", 1200), publish(other, "other shop", 500)
+	buyer := testMerchantBuyer(t)
+	t.Cleanup(func() {
+		for _, query := range []string{
+			"DELETE i FROM checkout_items i JOIN checkout_orders o ON o.id=i.order_id WHERE o.buyer_id=?",
+			"DELETE FROM checkout_orders WHERE buyer_id=?",
+		} {
+			if err := db.Exec(query, buyer).Error; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	var all []order.CheckoutOrder
+	for i := 0; i < 31; i++ {
+		got, replay, err := checkout.Submit(ctx, buyer, []order.CartLine{x, y, z}, fmt.Sprintf("merchant-slice-%d", i))
+		if err != nil || replay || got.TotalCents != 2600 {
+			t.Fatalf("checkout %d: %+v %v %v", i, got, replay, err)
+		}
+		all = append(all, got)
+	}
+	if err := db.Exec("UPDATE products SET name='new catalog name', price_cents=1 WHERE sku_id=?", x.SKUID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkout.Cancel(ctx, buyer, all[30].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []struct {
+		owner, subtotal uint64
+		items           int
+	}{{owner, 2100, 2}, {other, 500, 1}} {
+		rows, err := b.Checkouts(ctx, scope.owner)
+		if err != nil || len(rows) != 30 {
+			t.Fatalf("checkout slices for %d: len=%d err=%v", scope.owner, len(rows), err)
+		}
+		for i, row := range rows {
+			want := all[30-i]
+			if row.OrderID != want.ID || row.ShopCents != scope.subtotal || len(row.Items) != scope.items {
+				t.Fatalf("order %d: %+v", i, row)
+			}
+			if i == 0 && row.Status != order.CheckoutCancelled {
+				t.Fatalf("cancelled state missing: %+v", row)
+			}
+			for _, item := range row.Items {
+				if (scope.owner == owner && item.SKUID != x.SKUID && item.SKUID != y.SKUID) || (scope.owner == other && item.SKUID != z.SKUID) {
+					t.Fatalf("cross-shop line: %+v", item)
+				}
+				if item.SKUID == x.SKUID && (item.Name != "first snapshot" || item.UnitPriceCents != 900) {
+					t.Fatalf("snapshot changed: %+v", item)
+				}
+			}
+		}
+	}
+	if rows, err := b.Checkouts(ctx, empty); err != nil || len(rows) != 0 {
+		t.Fatalf("unrelated merchant: %+v %v", rows, err)
+	}
+}
+
+func createMerchant(t *testing.T, db *gorm.DB, label string) uint64 {
+	t.Helper()
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("it_%s_%x", label, nonce)
+	if err := db.Exec("INSERT INTO accounts (username, role, store_name, password_hash) VALUES (?, 'merchant', 'Integration Shop', ?)", name, make([]byte, 48)).Error; err != nil {
+		t.Fatal(err)
+	}
+	var id uint64
+	if err := db.Raw("SELECT id FROM accounts WHERE username = ?", name).Row().Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Exec("DELETE FROM accounts WHERE id = ?", id).Error; err != nil {
+			t.Error(err)
+		}
+	})
+	return id
 }
 
 func testMerchantBuyer(t *testing.T) uint64 {

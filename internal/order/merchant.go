@@ -55,11 +55,22 @@ type MerchantOrder struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// MerchantCheckout is the shop's slice of a checkout. Status describes the
+// entire checkout; OrderID identifies it but does not confer buyer access.
+type MerchantCheckout struct {
+	OrderID   uint64         `json:"order_id,string"`
+	Status    CheckoutStatus `json:"status"`
+	CreatedAt time.Time      `json:"created_at"`
+	ShopCents uint64         `json:"shop_cents"`
+	Items     []CheckoutItem `json:"items"`
+}
+
 type MerchantRepository interface {
 	PublishMerchantProduct(context.Context, uint64, Product, MerchantRoundRequest) (Product, error)
 	OpenMerchantRound(context.Context, uint64, string, MerchantRoundRequest) (Campaign, error)
 	MerchantProducts(context.Context, uint64) ([]Product, error)
 	MerchantOrders(context.Context, uint64) ([]MerchantOrder, error)
+	MerchantCheckouts(context.Context, uint64) ([]MerchantCheckout, error)
 }
 
 type MerchantService struct{ repo MerchantRepository }
@@ -117,4 +128,11 @@ func (s *MerchantService) Products(ctx context.Context, owner uint64) ([]Product
 
 func (s *MerchantService) Orders(ctx context.Context, owner uint64) ([]MerchantOrder, error) {
 	return s.repo.MerchantOrders(ctx, owner)
+}
+
+func (s *MerchantService) Checkouts(ctx context.Context, owner uint64) ([]MerchantCheckout, error) {
+	if owner == 0 {
+		return nil, ErrInvalidOrder
+	}
+	return s.repo.MerchantCheckouts(ctx, owner)
 }

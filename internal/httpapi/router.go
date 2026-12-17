@@ -52,7 +52,7 @@ func New(service *order.Service, config Config) *gin.Engine {
 		auth := newAccountAPI(visitors, config.Accounts)
 		auth.register(api)
 		if config.Merchant != nil {
-			auth.registerMerchant(api, config.Merchant, visitorWrite)
+			auth.registerMerchant(api, config.Merchant, visitorWrite, config.Checkout != nil)
 		}
 		api.POST("/session", checkoutFeature, auth.bootstrap)
 		protectedRead, protectedWrite = auth.requireBuyer(false), auth.requireBuyer(true)

@@ -122,7 +122,14 @@
           </form>
           <section class="merchant-panel"><h2>我的商品</h2><div id="merchant-products" class="merchant-list"></div></section>
         </div>
-        <section class="merchant-panel"><h2>店铺秒杀订单 <small>最近 30 笔</small></h2><div id="merchant-orders" class="merchant-list"></div></section>
+        <div class="merchant-order-panels">
+          <section id="merchant-checkout-panel" class="merchant-panel" hidden>
+            <h2>店铺普通订单 <small>最近 30 笔</small></h2>
+            <p class="small muted">仅显示本店商品与小计；履约状态按买家的整张订单显示。</p>
+            <div id="merchant-checkout-orders" class="merchant-list"></div>
+          </section>
+          <section class="merchant-panel"><h2>店铺秒杀订单 <small>最近 30 笔</small></h2><div id="merchant-orders" class="merchant-list"></div></section>
+        </div>
       </div>
     </section>
   </main>

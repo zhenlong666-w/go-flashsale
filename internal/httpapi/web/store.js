@@ -429,6 +429,20 @@ function merchantLists(products, orders) {
   }));
   if (!orders.length) $('merchant-orders').append(element('p', 'muted', '当前没有店铺秒杀订单。'));
 }
+function merchantCheckoutList(orders) {
+  const list = $('merchant-checkout-orders');
+  list.replaceChildren(...orders.map((o) => {
+    const card = element('article', 'merchant-entry');
+    const heading = element('div', 'order-card');
+    heading.append(element('h3', '', `订单 #${o.order_id}`), element('span', 'tag', checkoutStatuses[o.status]?.[0] ?? '状态未知'));
+    const items = element('ul', 'shop-order-lines');
+    items.append(...o.items.map((i) => element('li', 'small', `${i.name} × ${i.quantity} · 单价 ${price.format(i.unit_price_cents / 100)}`)));
+    card.append(heading, element('p', 'small muted', new Date(o.created_at).toLocaleString('zh-CN')), items,
+      element('strong', '', `本店小计 ${price.format(o.shop_cents / 100)}`));
+    return card;
+  }));
+  if (!orders.length) list.append(element('p', 'muted', '当前没有店铺普通订单。'));
+}
 async function renderMerchant() {
   const revision = ++ui.merchantRevision;
   const info = $('merchant-info');
@@ -445,9 +459,12 @@ async function renderMerchant() {
   const current = () => revision === ui.merchantRevision && onMerchant();
   try {
     const options = { identity: identity() };
-    const [products, orders] = await Promise.all([api('/merchant/products', options), api('/merchant/orders', options)]);
+    const [products, orders, checkouts] = await Promise.all([api('/merchant/products', options),
+      api('/merchant/orders', options), ui.checkoutEnabled ? api('/merchant/checkout-orders', options) : null]);
     if (!current()) return;
     merchantLists(products.data, orders.data);
+    $('merchant-checkout-panel').hidden = !checkouts;
+    merchantCheckoutList(checkouts?.data ?? []);
     $('merchant-workspace').hidden = false;
     info.textContent = '';
   } catch (err) {
@@ -833,6 +850,8 @@ async function initializeSession({ landing = false } = {}) {
   $('merchant-workspace').hidden = true;
   $('merchant-products').replaceChildren();
   $('merchant-orders').replaceChildren();
+  $('merchant-checkout-orders').replaceChildren();
+  $('merchant-checkout-panel').hidden = true;
   $('merchant-feedback').textContent = '';
   $('publish-form').reset();
   syncPublishFields();

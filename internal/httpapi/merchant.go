@@ -45,7 +45,7 @@ func (a *accountAPI) requireMerchant(write bool) gin.HandlerFunc {
 	}
 }
 
-func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.MerchantService, limiter gin.HandlerFunc) {
+func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.MerchantService, limiter gin.HandlerFunc, checkoutEnabled bool) {
 	group := r.Group("/merchant")
 	owner := func(c *gin.Context) uint64 { return c.MustGet("merchant_account").(accounts.Account).ID }
 	read, write := a.requireMerchant(false), a.requireMerchant(true)
@@ -67,6 +67,11 @@ func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.Merchan
 	group.GET("/orders", read, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
 		return service.Orders(ctx, owner(c))
 	}))
+	if checkoutEnabled {
+		group.GET("/checkout-orders", read, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
+			return service.Checkouts(ctx, owner(c))
+		}))
+	}
 	group.POST("/products", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {
 		var req order.MerchantProductRequest
 		if !bindStrictBody(c, &req) {

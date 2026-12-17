@@ -233,8 +233,9 @@ async function merchantSmoke() {
   const a = credentials('storea');
   const b = credentials('storeb');
   const u = credentials('buyer');
+  const c = credentials('storec');
   const options = (cookie, extra) => ({ cookie, ...extra });
-  for (const [role, account, name] of [['merchant', a, '验收店铺 A'], ['merchant', b, '验收店铺 B'], ['user', u]]) {
+  for (const [role, account, name] of [['merchant', a, '验收店铺 A'], ['merchant', b, '验收店铺 B'], ['merchant', c, '验收店铺 C'], ['user', u]]) {
     const store = name ? { store_name: name } : {};
     await expect(201, `/auth/register/${role}`, { method: 'POST', json: { ...account, ...store } });
   }
@@ -242,7 +243,10 @@ async function merchantSmoke() {
   const aCookie = await signIn(a);
   const bCookie = await signIn(b);
   const uCookie = await signIn(u);
+  const cCookie = await signIn(c);
   await expect(401, '/merchant/products');
+  await expect(401, '/merchant/checkout-orders');
+  await expect(403, '/merchant/checkout-orders', options(uCookie));
   await expect(403, '/merchant/orders', options(uCookie));
   const body = { name: `秒杀演示 ${id}`, description: '端到端验收商品', category: '演示配件', price_cents: 1900, stock: 1, delay_minutes: 0, duration_minutes: 1 };
   await expect(403, '/merchant/products', options(aCookie, { method: 'POST', json: body, site: 'https://example.invalid' }));
@@ -279,7 +283,13 @@ async function merchantSmoke() {
   await expect(404, regularRound, options(bCookie, { method: 'POST', json: roundFields }));
   const blocked = await expect(409, regularRound, options(aCookie, { method: 'POST', json: roundFields }));
   assert.equal(JSON.parse(blocked.body).error, 'merchant_regular_product');
-  const buy = { method: 'POST', key: randomUUID(), json: { items: [{ sku_id: regular.sku_id, quantity: 2, expected_price_cents: 2599 }] } };
+  const otherBody = { ...regularBody, name: `店铺 B 常售 ${id}`, price_cents: 850 };
+  const other = JSON.parse((await expect(201, '/merchant/products', options(bCookie, { method: 'POST', json: otherBody }))).body);
+  const buy = { method: 'POST', key: randomUUID(), json: { items: [
+    { sku_id: regular.sku_id, quantity: 2, expected_price_cents: 2599 },
+    { sku_id: other.sku_id, quantity: 1, expected_price_cents: 850 },
+    { sku_id: 'SHOP-DESKMAT', quantity: 1, expected_price_cents: 3900 },
+  ] } };
   const catalogRow = async () => JSON.parse((await expect(200, '/products')).body).find((p) => p.sku_id === regular.sku_id);
   const listed = await catalogRow();
   assert.equal(listed.store_name, '验收店铺 A');
@@ -288,12 +298,24 @@ async function merchantSmoke() {
   assert.equal(listed.campaign, null);
   await expect(403, '/checkout/orders', options(aCookie, buy));
   const receipt = JSON.parse((await expect(201, '/checkout/orders', options(uCookie, buy))).body);
-  assert.deepEqual(receipt.items, [{ sku_id: regular.sku_id, name: regularBody.name, quantity: 2, unit_price_cents: 2599 }]);
-  assert.equal(receipt.total_cents, 5198);
+  assert.equal(receipt.items.length, 3);
+  assert.equal(receipt.total_cents, 9948);
+  const shopOrders = async (cookie) => JSON.parse((await expect(200, '/merchant/checkout-orders', options(cookie))).body);
+  for (const [cookie, sku, name, quantity, unit_price_cents] of [
+    [aCookie, regular.sku_id, regularBody.name, 2, 2599], [bCookie, other.sku_id, otherBody.name, 1, 850],
+  ]) {
+    const rows = await shopOrders(cookie);
+    assert.equal(rows.length, 1);
+    assert.ok(['pending_shipment', 'shipped'].includes(rows[0].status));
+    assert.deepEqual(rows[0], { order_id: String(receipt.id), status: rows[0].status, created_at: receipt.created_at,
+      shop_cents: quantity * unit_price_cents, items: [{ sku_id: sku, name, quantity, unit_price_cents }] });
+    await expect(403, `/checkout/orders/${receipt.id}/receive`, options(cookie, { method: 'POST' }));
+  }
+  assert.deepEqual(await shopOrders(cCookie), []);
   const left = await catalogRow();
   assert.equal(left.available, 1);
   assert.equal(left.sold, 2);
-  console.log('HTTPS merchant verified: flash sale, store isolation, regular listing without a campaign, and real cart checkout.');
+  console.log('HTTPS merchant verified: flash sale, store isolation, regular listing without a campaign, mixed-cart checkout, and isolated shop order slices.');
 }
 
 async function checkoutSmoke() {
