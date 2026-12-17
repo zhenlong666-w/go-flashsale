@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"flashsale/internal/expiry"
 	"flashsale/internal/httpapi"
 	"flashsale/internal/order"
 	"flashsale/internal/repository"
@@ -47,13 +48,24 @@ func run() error {
 	pool.SetMaxIdleConns(10)
 	pool.SetConnMaxLifetime(3 * time.Minute)
 
+	repo := repository.NewMySQL(db)
 	srv := &http.Server{
-		Addr: addr, Handler: httpapi.New(order.NewService(repository.NewMySQL(db))),
+		Addr: addr, Handler: httpapi.New(order.NewService(repo)),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		expiry.Run(workerCtx, repo, time.Second)
+	}()
+	defer func() {
+		cancelWorker()
+		<-workerDone
+	}()
 	done := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "addr", addr)

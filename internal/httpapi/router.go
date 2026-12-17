@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"flashsale/internal/order"
@@ -36,6 +37,25 @@ func New(service *order.Service) *gin.Engine {
 		}
 		c.JSON(http.StatusCreated, reservation)
 	})
+	orderByID := func(action func(context.Context, uint64) (order.Reservation, error)) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+			if err != nil || id == 0 {
+				fail(c, http.StatusBadRequest, "invalid_order_id")
+				return
+			}
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+			defer cancel()
+			res, err := action(ctx, id)
+			if err != nil {
+				handleError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, res)
+		}
+	}
+	router.GET("/orders/:id", orderByID(service.Get))
+	router.POST("/orders/:id/confirm", orderByID(service.Confirm))
 	router.GET("/inventory/:sku", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
@@ -55,6 +75,10 @@ func handleError(c *gin.Context, err error) {
 		fail(c, http.StatusBadRequest, "invalid_request")
 	case errors.Is(err, order.ErrOutOfStock):
 		fail(c, http.StatusConflict, "stock_unavailable")
+	case errors.Is(err, order.ErrOrderExpired):
+		fail(c, http.StatusConflict, "order_expired")
+	case errors.Is(err, order.ErrOrderNotFound):
+		fail(c, http.StatusNotFound, "order_not_found")
 	case errors.Is(err, order.ErrNotFound):
 		fail(c, http.StatusNotFound, "sku_not_found")
 	case errors.Is(err, context.DeadlineExceeded):

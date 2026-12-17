@@ -1,8 +1,8 @@
 # Go 限量下单与库存预占服务
 
-面向秒杀下单的本地练习项目。当前为第 1 步：Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB；**先验证库存预占正确，再做完整的秒杀活动**。
+面向秒杀下单的本地练习项目。当前已实现库存预占、成交确认和超时释放：Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB；**先验证库存预占正确，再做完整的秒杀活动**。
 
-## 第 1 步：本机运行
+## 本机运行
 
 需要 Go（本项目 `go.mod` 声明 Go 1.27.5）和已启动的 Docker Desktop。在项目根目录执行：
 
@@ -18,15 +18,32 @@ Invoke-RestMethod http://127.0.0.1:8080/healthz
 Invoke-RestMethod http://127.0.0.1:8080/inventory/KEYBOARD
 ```
 
-初始数据是 `KEYBOARD` 有 1 件、`MOUSE` 有 0 件。执行一次成功预占会把 `KEYBOARD` 的 `available` 从 1 变成 0、`reserved` 从 0 变成 1；再次提交同样的请求会因缺货返回 `409`。这里尚未实现释放，重复演示可用下面的集成测试（每次创建并清理独立库存记录）。
+初始数据是 `KEYBOARD` 有 1 件、`MOUSE` 有 0 件。执行一次成功预占会把 `KEYBOARD` 的 `available` 从 1 变成 0、`reserved` 从 0 变成 1；再次提交同样的请求会因缺货返回 `409`。订单默认预占 15 分钟。不确认则后台释放；重复演示可用下面的集成测试（每次创建并清理独立库存记录）。
 
 ```powershell
 $body = @{ buyer_id = 1; items = @(@{ sku_id = 'KEYBOARD'; quantity = 1 }) } | ConvertTo-Json -Depth 4
-Invoke-RestMethod http://127.0.0.1:8080/orders -Method Post -ContentType application/json -Body $body
+$order = Invoke-RestMethod http://127.0.0.1:8080/orders -Method Post -ContentType application/json -Body $body
+Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)"
 Invoke-RestMethod http://127.0.0.1:8080/inventory/KEYBOARD
 ```
 
-接口：`GET /healthz`（仅探测 HTTP 进程）、`GET /inventory/:sku`、`POST /orders`（成功 `201` / 缺货 `409`）。可用 `HTTP_ADDR`、`MYSQL_DSN` 覆盖本机默认配置。示例账号和 `buyer_id` 仅用于本地演示，没有身份认证，不对公网开放。Docker 数据卷会保留数据，`db/init` 只在空卷初始化时执行。停止数据库用 `docker compose stop mysql`，不会清除数据。
+确认成交（不接真实支付）：
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Post
+```
+
+确认和过期释放都先锁同一订单行，再按 MySQL 的时间做状态判断。即使后台还没来得及更新状态，已过期的订单也不能确认。库存变化与状态更新在同一事务；清理器启动时会立即扫描已有过期单。
+
+接口：`GET /orders/:id`、`POST /orders/:id/confirm`、`GET /healthz`（仅探测 HTTP 进程）、`GET /inventory/:sku`、`POST /orders`（成功 `201` / 缺货 `409`）。可用 `HTTP_ADDR`、`MYSQL_DSN` 覆盖本机默认配置。示例账号和 `buyer_id` 仅用于本地演示，没有身份认证，不对公网开放。Docker 数据卷会保留数据，`db/init` 只在空卷初始化时执行。停止数据库用 `docker compose stop mysql`，不会清除数据。
+
+### 升级已有的本地数据库
+
+新数据卷会自动按序执行 SQL。如果从第 1 步升级且保留旧数据卷，先停旧 API，再执行一次 `002`（已经执行过就不要重跑）：
+
+```powershell
+Get-Content -Raw db/init/002_order_expiry.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
+```
 
 ## 运行验收测试
 
@@ -40,6 +57,8 @@ go test -count=1 -v ./...
 - 100 个并发请求分给两个服务抢 1 件，断言 `1 × 201`、`99 × 409`，数据库中只有一笔订单和一件预占。
 - 第一个 SKU 有货、第二个缺货，断言第一个 SKU 回滚且没有落下订单。
 
+- 多次确认和清理交叉执行、锁等待跨过截止时间、过期后启动新清理器，验证库存不重复变动。
+
 ## 先读这三处
 
 1. `internal/httpapi/router.go`：读取参数、管理请求超时、将业务错误映射为 HTTP 状态。
@@ -48,6 +67,5 @@ go test -count=1 -v ./...
 
 ## 下一步
 
-- 第 2 步：订单确认、到期释放、服务重启后补扫；验证确认与释放竞争。
 - 第 3 步：下单幂等；同一请求重试，不能再次预占。
 - 第 4 步：单 SKU 限量活动、开抢时间和每人限购，随后再加入限流与压测。

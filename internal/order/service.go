@@ -9,10 +9,18 @@ import (
 )
 
 var (
-	ErrInvalidOrder = errors.New("invalid order")
-	ErrOutOfStock   = errors.New("stock unavailable")
-	ErrNotFound     = errors.New("sku not found")
-	skuFormat       = regexp.MustCompile(`^[A-Z0-9_-]{1,48}$`)
+	ErrInvalidOrder  = errors.New("invalid order")
+	ErrOutOfStock    = errors.New("stock unavailable")
+	ErrNotFound      = errors.New("sku not found")
+	ErrOrderNotFound = errors.New("order not found")
+	ErrOrderExpired  = errors.New("order expired")
+	skuFormat        = regexp.MustCompile(`^[A-Z0-9_-]{1,48}$`)
+)
+
+const (
+	Pending   = "PENDING"
+	Confirmed = "CONFIRMED"
+	Expired   = "EXPIRED"
 )
 
 type Item struct {
@@ -30,6 +38,7 @@ type Reservation struct {
 	BuyerID   uint64    `json:"buyer_id"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 	Items     []Item    `json:"items"`
 }
 
@@ -44,6 +53,8 @@ type Inventory struct {
 type Repository interface {
 	Reserve(ctx context.Context, req Request) (Reservation, error)
 	Inventory(ctx context.Context, sku string) (Inventory, error)
+	Get(ctx context.Context, id uint64) (Reservation, error)
+	Confirm(ctx context.Context, id uint64) (Reservation, error)
 }
 
 type Service struct{ repo Repository }
@@ -63,6 +74,14 @@ func (s *Service) Inventory(ctx context.Context, sku string) (Inventory, error) 
 		return Inventory{}, ErrInvalidOrder
 	}
 	return s.repo.Inventory(ctx, sku)
+}
+
+func (s *Service) Get(ctx context.Context, id uint64) (Reservation, error) {
+	return s.repo.Get(ctx, id)
+}
+
+func (s *Service) Confirm(ctx context.Context, id uint64) (Reservation, error) {
+	return s.repo.Confirm(ctx, id)
 }
 
 func normalize(req Request) (Request, error) {

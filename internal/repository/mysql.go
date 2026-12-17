@@ -19,6 +19,7 @@ type orderRow struct {
 	BuyerID   uint64
 	Status    string
 	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 type orderItemRow struct {
@@ -28,7 +29,7 @@ type orderItemRow struct {
 }
 
 func (r *MySQL) Reserve(ctx context.Context, req order.Request) (order.Reservation, error) {
-	row := orderRow{BuyerID: req.BuyerID, Status: "PENDING", CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	row := orderRow{BuyerID: req.BuyerID, Status: order.Pending}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, item := range req.Items {
 			result := tx.Exec(`UPDATE inventory SET available = available - ?, reserved = reserved + ?
@@ -40,6 +41,13 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request) (order.Reservati
 				return fmt.Errorf("%w: %s", order.ErrOutOfStock, item.SKUID)
 			}
 		}
+		// Use the database clock after inventory locks are acquired, so waiting
+		// for upstream orders does not consume the checkout window.
+		var clock struct{ CreatedAt, ExpiresAt time.Time }
+		if err := tx.Raw("SELECT UTC_TIMESTAMP(6) AS created_at, UTC_TIMESTAMP(6) + INTERVAL 15 MINUTE AS expires_at").Scan(&clock).Error; err != nil {
+			return fmt.Errorf("read order timestamps: %w", err)
+		}
+		row.CreatedAt, row.ExpiresAt = clock.CreatedAt, clock.ExpiresAt
 		if err := tx.Table("orders").Create(&row).Error; err != nil {
 			return fmt.Errorf("insert order: %w", err)
 		}
@@ -55,7 +63,7 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request) (order.Reservati
 	if err != nil {
 		return order.Reservation{}, err
 	}
-	return order.Reservation{ID: row.ID, BuyerID: row.BuyerID, Status: row.Status, CreatedAt: row.CreatedAt, Items: req.Items}, nil
+	return toReservation(row, req.Items), nil
 }
 
 func (r *MySQL) Inventory(ctx context.Context, sku string) (order.Inventory, error) {

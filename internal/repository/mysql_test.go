@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"flashsale/internal/expiry"
 	"flashsale/internal/httpapi"
 	"flashsale/internal/order"
 	"flashsale/internal/repository"
@@ -102,6 +104,126 @@ func TestMySQLReservation(t *testing.T) {
 		assertStock(t, db, skus[1], 0, 0)
 		assertOrderCount(t, db, buyer, 0)
 	})
+	t.Run("concurrent confirmation and sweep move reserved stock only once", func(t *testing.T) {
+		buyer, skus := fixtures(t, db, 1)
+		res := createdOrder(t, reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}}))
+		repo := repository.NewMySQL(db)
+		ctx := t.Context()
+		start := make(chan struct{})
+		var group sync.WaitGroup
+		for i := range 8 {
+			group.Go(func() {
+				<-start
+				if i%2 == 0 {
+					if changed, err := repo.Expire(ctx, res.ID); err != nil || changed {
+						t.Errorf("early expiry = %v, %v", changed, err)
+					}
+					return
+				}
+				server := first.URL
+				if i%4 == 3 {
+					server = second.URL
+				}
+				got := confirm(client, server, res.ID)
+				if got.err != nil || got.status != http.StatusOK || !strings.Contains(got.body, order.Confirmed) {
+					t.Errorf("confirm: %+v", got)
+				}
+			})
+		}
+		close(start)
+		group.Wait()
+		assertStock(t, db, skus[0], 0, 0, 1)
+	})
+
+	t.Run("late confirmation is rejected and a fresh worker restores stock", func(t *testing.T) {
+		buyer, skus := fixtures(t, db, 1, 2)
+		res := createdOrder(t, reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}, {SKUID: skus[1], Quantity: 2}}))
+		if err := db.Exec("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?", res.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		got := confirm(client, second.URL, res.ID)
+		if got.err != nil || got.status != http.StatusConflict || !strings.Contains(got.body, "order_expired") {
+			t.Fatalf("late confirmation: %+v", got)
+		}
+		assertStock(t, db, skus[0], 0, 1)
+		repo := repository.NewMySQL(db)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { expiry.Run(ctx, repo, time.Hour) })
+		}
+		defer wg.Wait()
+		defer cancel()
+		for {
+			current, err := repo.Get(ctx, res.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.Status == order.Expired {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		assertStock(t, db, skus[0], 1, 0)
+		assertStock(t, db, skus[1], 2, 0)
+		if changed, err := repo.Expire(ctx, res.ID); err != nil || changed {
+			t.Errorf("repeat expiry = %v, %v", changed, err)
+		}
+	})
+
+	t.Run("confirmation blocked on row lock cannot confirm after deadline", func(t *testing.T) {
+		buyer, skus := fixtures(t, db, 1)
+		res := createdOrder(t, reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}}))
+		if err := db.Exec("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) + INTERVAL 600000 MICROSECOND WHERE id = ?", res.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		var lockedID uint64
+		if err := tx.Raw("SELECT id FROM orders WHERE id = ? FOR UPDATE", res.ID).Scan(&lockedID).Error; err != nil || lockedID != res.ID {
+			t.Fatalf("lock order %d: got %d, %v", res.ID, lockedID, err)
+		}
+		result := make(chan response, 1)
+		go func() { result <- confirm(client, second.URL, res.ID) }()
+		select {
+		case got := <-result:
+			t.Fatalf("confirmation did not wait for the lock: %+v", got)
+		case <-time.After(700 * time.Millisecond):
+		}
+		if err := tx.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		got := <-result
+		if got.err != nil || got.status != http.StatusConflict || !strings.Contains(got.body, "order_expired") {
+			t.Errorf("confirmation after lock wait: %+v", got)
+		}
+		assertStock(t, db, skus[0], 0, 1)
+	})
+}
+
+func createdOrder(t *testing.T, result response) order.Reservation {
+	t.Helper()
+	var got order.Reservation
+	if result.err != nil || result.status != http.StatusCreated {
+		t.Fatalf("create order: %+v", result)
+	}
+	if err := json.Unmarshal([]byte(result.body), &got); err != nil || got.ID == 0 || got.BuyerID == 0 || got.Status != order.Pending || got.ExpiresAt.Sub(got.CreatedAt) != 15*time.Minute {
+		t.Fatalf("invalid reservation: %+v, %v", got, err)
+	}
+	return got
+}
+
+func confirm(client *http.Client, url string, id uint64) response {
+	res, err := client.Post(fmt.Sprintf("%s/orders/%d/confirm", url, id), "application/json", nil)
+	if err != nil {
+		return response{err: err}
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	return response{status: res.StatusCode, body: string(data), err: err}
 }
 
 type response struct {
@@ -156,14 +278,18 @@ func fixtures(t *testing.T, db *gorm.DB, quantities ...int) (uint64, []string) {
 	return buyer, skus
 }
 
-func assertStock(t *testing.T, db *gorm.DB, sku string, available, reserved int64) {
+func assertStock(t *testing.T, db *gorm.DB, sku string, available, reserved int64, sold ...int64) {
 	t.Helper()
 	var got order.Inventory
 	if err := db.Table("inventory").Where("sku_id = ?", sku).Take(&got).Error; err != nil {
 		t.Fatal(err)
 	}
-	if got.SKUID != sku || got.Available != available || got.Reserved != reserved || got.Sold != 0 {
-		t.Errorf("%s = %+v; want %d/%d/0", sku, got, available, reserved)
+	wantSold := int64(0)
+	if len(sold) > 0 {
+		wantSold = sold[0]
+	}
+	if got.SKUID != sku || got.Available != available || got.Reserved != reserved || got.Sold != wantSold {
+		t.Errorf("%s = %+v; want %d/%d/%d", sku, got, available, reserved, wantSold)
 	}
 }
 
