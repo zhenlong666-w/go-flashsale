@@ -33,6 +33,7 @@ const errors = {
   buyer_role_required: '商户账号不能抢购或查看买家订单。',
   merchant_regular_product: '普通商品不能开启秒杀场次。',
   merchant_flash_sale_product: '秒杀商品请在开启下一场时补货。',
+  merchant_price_not_editable: '秒杀商品暂不支持改价。',
   merchant_campaign_busy: '本商品已有未结束的秒杀，或还有待确认订单。',
   merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
   merchant_product_not_found: '该商品不属于当前店铺。',
@@ -441,7 +442,12 @@ function merchantLists(products, orders) {
       const action = element('button', 'secondary', '补库存');
       action.type = 'button';
       action.addEventListener('click', () => openRestock(p));
-      card.append(action);
+      const editPrice = element('button', 'secondary', '修改价格');
+      editPrice.type = 'button';
+      editPrice.addEventListener('click', () => openPrice(p));
+      const actions = element('div', 'actions');
+      actions.append(action, editPrice);
+      card.append(actions);
     }
     return card;
   }));
@@ -532,11 +538,10 @@ $('publish-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const fields = new FormData(form);
-  const [yuan, part = ''] = String(fields.get('price')).split('.');
   const saleType = fields.get('sale_type');
   const stock = saleType === 'regular' ? { stock: Number(fields.get('stock')) } : roundFields(form);
   const body = { ...stock, sale_type: saleType, name: fields.get('name'), category: fields.get('category'),
-    description: fields.get('description'), price_cents: Number(yuan) * 100 + Number(part.padEnd(2, '0')) };
+    description: fields.get('description'), price_cents: yuanToCents(fields.get('price')) };
   merchantWrite(form, '/merchant/products', body, $('merchant-feedback'), saleType === 'regular'
     ? '普通商品已上架，买家可加入购物车。' : '商品已上架，首场秒杀已创建。');
 });
@@ -545,6 +550,54 @@ $('round-form').addEventListener('submit', (event) => {
   const form = event.currentTarget;
   merchantWrite(form, `/merchant/products/${encodeURIComponent(form.dataset.sku)}/campaigns`, roundFields(form), $('round-feedback'), '已开启新场次。');
 });
+function yuanToCents(value) {
+  const [yuan, fraction = ''] = String(value).split('.');
+  return Number(yuan) * 100 + Number(fraction.padEnd(2, '0'));
+}
+function openPrice(product) {
+  const form = $('price-form');
+  if (!merchant() || form.dataset.saving) return;
+  form.dataset.sku = product.sku_id;
+  form.dataset.expected = product.price_cents;
+  form.elements.price.value = (product.price_cents / 100).toFixed(2);
+  form.elements.price.setCustomValidity('');
+  $('price-product').textContent = `${product.name} · 当前售价 ${price.format(product.price_cents / 100)}`;
+  $('price-dialog').showModal();
+}
+$('price-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!merchant() || form.dataset.saving || !form.dataset.sku) return;
+  const owner = scope();
+  const input = form.elements.price, button = form.querySelector('[type="submit"]');
+  const body = { expected_price_cents: Number(form.dataset.expected), price_cents: yuanToCents(input.value) };
+  if (body.price_cents < 1) { input.setCustomValidity('售价至少为 0.01 元。'); input.reportValidity(); return; }
+  form.dataset.saving = '1';
+  input.readOnly = button.disabled = true;
+  button.textContent = '正在保存…';
+  const feedback = $('merchant-feedback');
+  try {
+    const { data } = await api(`/merchant/products/${encodeURIComponent(form.dataset.sku)}/price`, {
+      method: 'PUT', body, identity: identity(),
+    });
+    if (scope() !== owner) return;
+    feedback.textContent = `已保存新售价 ${price.format(data.price_cents / 100)}。`;
+  } catch (err) {
+    if (scope() !== owner || sessionChanged(err)) return;
+    feedback.textContent = err.code === 'price_changed' ? '售价已变动。请核对工作台当前价格，再重新编辑。'
+      : !err.status || err.status >= 500 ? '改价结果尚未确认。请先刷新工作台核对当前售价，不要直接重试旧价格。' : message(err);
+  } finally {
+    delete form.dataset.saving;
+    input.readOnly = button.disabled = false;
+    button.textContent = '保存新价格';
+    if (scope() === owner) {
+      $('price-dialog').close();
+      if (onMerchant()) renderMerchant();
+      refresh('products');
+    }
+  }
+});
+$('price-form').elements.price.addEventListener('input', (event) => event.currentTarget.setCustomValidity(''));
 const restocks = new Map();
 const restockSlot = (sku) => `flashsale:restock:v1:${scope()}:${sku}`;
 function pendingRestock(slot) {
@@ -990,6 +1043,7 @@ async function initializeSession({ landing = false } = {}) {
   syncPublishFields();
   if ($('round-dialog').open) $('round-dialog').close();
   if ($('restock-dialog').open) $('restock-dialog').close();
+  if ($('price-dialog').open) $('price-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();
   if ($('checkout-cancel-dialog').open) $('checkout-cancel-dialog').close();

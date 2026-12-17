@@ -209,6 +209,8 @@ func handleError(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "merchant_regular_product")
 	case errors.Is(err, order.ErrMerchantFlashSaleProduct):
 		fail(c, http.StatusConflict, "merchant_flash_sale_product")
+	case errors.Is(err, order.ErrMerchantPriceNotEditable):
+		fail(c, http.StatusConflict, "merchant_price_not_editable")
 	case errors.Is(err, order.ErrMerchantCampaign):
 		fail(c, http.StatusConflict, "merchant_campaign_busy")
 	case errors.Is(err, order.ErrCheckoutSKU):

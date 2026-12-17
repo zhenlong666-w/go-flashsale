@@ -16,10 +16,12 @@ var (
 	ErrMerchantCampaign         = errors.New("another round is scheduled or still has reservations")
 	ErrMerchantRegularProduct   = errors.New("regular product cannot open a flash sale round")
 	ErrMerchantFlashSaleProduct = errors.New("flash sale stock can only be added when opening a round")
+	ErrMerchantPriceNotEditable = errors.New("flash sale price cannot be edited")
 	ErrMerchantLimit            = errors.New("merchant catalog limit reached")
 )
 
 const MerchantProductLimit = 20
+const maxMerchantPriceCents = 9999999
 
 type MerchantRoundRequest struct {
 	DelayMinutes    int   `json:"delay_minutes"`
@@ -45,6 +47,16 @@ type MerchantProductRequest struct {
 	Description string `json:"description"`
 	PriceCents  uint   `json:"price_cents"`
 	MerchantRoundRequest
+}
+
+type MerchantPriceRequest struct {
+	ExpectedPriceCents uint `json:"expected_price_cents"`
+	PriceCents         uint `json:"price_cents"`
+}
+
+type MerchantPrice struct {
+	SKUID      string `json:"sku_id"`
+	PriceCents uint   `json:"price_cents"`
 }
 
 type RestockReceipt struct {
@@ -76,6 +88,7 @@ type MerchantRepository interface {
 	PublishMerchantProduct(context.Context, uint64, Product, MerchantRoundRequest) (Product, error)
 	OpenMerchantRound(context.Context, uint64, string, MerchantRoundRequest) (Campaign, error)
 	RestockMerchantProduct(context.Context, uint64, string, int64, string) (RestockReceipt, bool, error)
+	SetMerchantPrice(context.Context, uint64, string, MerchantPriceRequest) (MerchantPrice, error)
 	MerchantProducts(context.Context, uint64) ([]Product, error)
 	MerchantOrders(context.Context, uint64) ([]MerchantOrder, error)
 	MerchantCheckouts(context.Context, uint64) ([]MerchantCheckout, error)
@@ -90,7 +103,7 @@ func NewMerchantService(repo MerchantRepository) *MerchantService {
 func (s *MerchantService) Publish(ctx context.Context, owner uint64, req MerchantProductRequest) (Product, error) {
 	name, category, description := strings.TrimSpace(req.Name), strings.TrimSpace(req.Category), strings.TrimSpace(req.Description)
 	if owner == 0 || !catalogText(name, 1, 80) || !catalogText(category, 1, 24) || !catalogText(description, 1, 200) ||
-		req.PriceCents < 1 || req.PriceCents > 9999999 {
+		req.PriceCents < 1 || req.PriceCents > maxMerchantPriceCents {
 		return Product{}, ErrInvalidOrder
 	}
 	var campaignOnly bool
@@ -135,6 +148,14 @@ func (s *MerchantService) Restock(ctx context.Context, owner uint64, sku string,
 		return RestockReceipt{}, false, ErrInvalidOrder
 	}
 	return s.repo.RestockMerchantProduct(ctx, owner, sku, quantity, key)
+}
+
+func (s *MerchantService) SetPrice(ctx context.Context, owner uint64, sku string, req MerchantPriceRequest) (MerchantPrice, error) {
+	if owner == 0 || !skuFormat.MatchString(sku) || req.ExpectedPriceCents < 1 || req.ExpectedPriceCents > maxMerchantPriceCents ||
+		req.PriceCents < 1 || req.PriceCents > maxMerchantPriceCents {
+		return MerchantPrice{}, ErrInvalidOrder
+	}
+	return s.repo.SetMerchantPrice(ctx, owner, sku, req)
 }
 
 func (s *MerchantService) Products(ctx context.Context, owner uint64) ([]Product, error) {

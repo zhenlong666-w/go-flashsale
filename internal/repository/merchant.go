@@ -171,6 +171,37 @@ func (r *MySQL) RestockMerchantProduct(ctx context.Context, owner uint64, sku st
 	return receipt, replay, nil
 }
 
+func (r *MySQL) SetMerchantPrice(ctx context.Context, owner uint64, sku string, req order.MerchantPriceRequest) (order.MerchantPrice, error) {
+	campaignOnly, err := r.merchantSaleType(ctx, owner, sku)
+	if err != nil {
+		return order.MerchantPrice{}, err
+	}
+	if campaignOnly {
+		return order.MerchantPrice{}, order.ErrMerchantPriceNotEditable
+	}
+	// Checkout locks inventory before products. Take only the product lock,
+	// so the new price and checkout's price check have a consistent order.
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var listing struct{ PriceCents uint }
+		if err := tx.Table("products").Select("price_cents").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("sku_id = ? AND merchant_id = ?", sku, owner).Take(&listing).Error; err != nil {
+			return merchantNotFound(err)
+		}
+		if listing.PriceCents != req.ExpectedPriceCents {
+			return order.ErrPriceChanged
+		}
+		if listing.PriceCents == req.PriceCents {
+			return nil
+		}
+		return tx.Table("products").Where("sku_id = ? AND merchant_id = ?", sku, owner).
+			Update("price_cents", req.PriceCents).Error
+	})
+	if err != nil {
+		return order.MerchantPrice{}, err
+	}
+	return order.MerchantPrice{SKUID: sku, PriceCents: req.PriceCents}, nil
+}
+
 func (r *MySQL) MerchantProducts(ctx context.Context, owner uint64) ([]order.Product, error) {
 	return r.products(ctx, &owner)
 }

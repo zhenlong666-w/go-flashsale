@@ -72,6 +72,7 @@ else if (args.includes('--checkout')) await checkoutSmoke();
 else if (args.includes('--history')) await checkoutHistorySmoke();
 else if (args.includes('--merchant')) await merchantSmoke();
 else if (args.includes('--restock')) await restockSmoke();
+else if (args.includes('--price')) await priceSmoke();
 else if (args.includes('--accounts')) await accountsSmoke();
 else await orderSmoke();
 
@@ -366,6 +367,41 @@ async function restockSmoke() {
   assert.equal(JSON.parse(collision.body).error, 'idempotency_conflict');
   assert.equal((await catalog()).find((p) => p.sku_id === restockProduct.sku_id).available, 7);
   console.log('HTTPS restock verified: authorization, regular stock only, exact replay, and quantity conflict.');
+}
+
+async function priceSmoke() {
+  const id = randomUUID().slice(0, 8);
+  const credentials = { username: `pricing_${id}`, password: randomUUID() };
+  await expect(201, '/auth/register/merchant', { method: 'POST', json: { ...credentials, store_name: '改价验收店' } });
+  const merchant = secureCookie(await expect(200, '/auth/login', { method: 'POST', json: credentials }), '__Host-flashsale_account');
+  const buyer = await newVisitor();
+  const published = JSON.parse((await expect(201, '/merchant/products', { cookie: merchant, method: 'POST', json: {
+    name: `改价演示 ${id}`, category: '演示配件', description: '价格快照验收', price_cents: 1000, stock: 3, sale_type: 'regular',
+  } })).body);
+  const path = `/merchant/products/${published.sku_id}/price`;
+  const edit = { method: 'PUT', json: { expected_price_cents: 1000, price_cents: 1299 } };
+  await expect(401, path, edit);
+  await expect(403, path, { ...edit, cookie: merchant, site: 'https://example.invalid' });
+  await expect(404, '/merchant/products/SHOP-DESKMAT/price', { ...edit, cookie: merchant });
+  await expect(400, path, { ...edit, cookie: merchant, json: { price_cents: 1299 } });
+  const checkout = (quote, key) => ({ method: 'POST', key, cookie: buyer,
+    json: { items: [{ sku_id: published.sku_id, quantity: 1, expected_price_cents: quote }] } });
+  const initial = checkout(1000, randomUUID());
+  const original = JSON.parse((await expect(201, '/checkout/orders', initial)).body);
+  assert.equal(original.total_cents, 1000);
+  assert.deepEqual(JSON.parse((await expect(200, path, { ...edit, cookie: merchant })).body),
+    { sku_id: published.sku_id, price_cents: 1299 });
+  assert.equal(JSON.parse((await expect(409, path, { ...edit, cookie: merchant })).body).error, 'price_changed');
+  const nextKey = randomUUID();
+  assert.equal(JSON.parse((await expect(409, '/checkout/orders', checkout(1000, nextKey))).body).error, 'price_changed');
+  const cartProduct = JSON.parse((await expect(200, '/products')).body).find(p => p.sku_id === published.sku_id);
+  assert.equal(cartProduct.available, 2);
+  assert.equal(cartProduct.price_cents, 1299);
+  assert.equal(JSON.parse((await expect(201, '/checkout/orders', checkout(1299, nextKey))).body).total_cents, 1299);
+  const replay = JSON.parse((await expect(200, '/checkout/orders', initial)).body);
+  assert.equal(replay.id, original.id);
+  assert.equal(replay.items[0].unit_price_cents, 1000);
+  console.log('HTTPS pricing verified: scoped edit, stale-price conflict and unchanged original checkout receipt.');
 }
 
 async function checkoutSmoke() {

@@ -184,6 +184,15 @@
       <button type="submit" class="primary">确认补货</button>
     </form>
   </dialog>
+  <dialog id="price-dialog" aria-labelledby="price-title">
+    <form method="dialog" class="dialog-close"><button aria-label="关闭改价窗口">×</button></form>
+    <form id="price-form" class="merchant-form detail-copy" method="post">
+      <h2 id="price-title">修改普通商品价格</h2><p id="price-product" class="muted"></p>
+      <label>新售价（元） <input name="price" required inputmode="decimal" pattern="[0-9]{1,5}([.][0-9]{1,2})?"></label>
+      <p class="small muted">新价只影响后续下单，已成交订单仍按原价显示。</p>
+      <button type="submit" class="primary">保存新价格</button>
+    </form>
+  </dialog>
   <dialog id="checkout-cancel-dialog" aria-labelledby="checkout-cancel-title" aria-describedby="checkout-cancel-copy">
     <form method="dialog" class="detail-copy">
       <h2 id="checkout-cancel-title">取消普通订单</h2>

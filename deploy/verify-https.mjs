@@ -47,7 +47,7 @@ try {
     if (!copied) await sleep(500);
   }
   if (!copied) throw new Error('Caddy did not produce a local CA certificate');
-  for (const mode of [[], ['--merchant'], ['--restock'], ['--checkout']]) {
+  for (const mode of [[], ['--merchant'], ['--restock'], ['--price'], ['--checkout']]) {
     if (!run(process.execPath, ['deploy/smoke-rehearsal.mjs', caPath, `--port=${port}`, ...mode])) {
       throw new Error(`HTTPS smoke failed: ${mode[0] ?? 'flash sale'}`);
     }
