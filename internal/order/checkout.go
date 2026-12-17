@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	ErrCheckoutSKU        = errors.New("SKU is not a regular storefront product")
-	ErrPriceChanged       = errors.New("catalog price changed")
-	ErrCheckoutNotShipped = errors.New("checkout order not shipped")
+	ErrCheckoutSKU            = errors.New("SKU is not a regular storefront product")
+	ErrPriceChanged           = errors.New("catalog price changed")
+	ErrCheckoutNotShipped     = errors.New("checkout order not shipped")
+	ErrCheckoutNotCancellable = errors.New("checkout order cannot be cancelled after shipment")
 )
 
 type CartLine struct {
@@ -32,22 +33,25 @@ const (
 	CheckoutPendingShipment CheckoutStatus = "pending_shipment"
 	CheckoutShipped         CheckoutStatus = "shipped"
 	CheckoutReceived        CheckoutStatus = "received"
+	CheckoutCancelled       CheckoutStatus = "cancelled"
 )
 
 type CheckoutOrder struct {
-	ID         uint64         `json:"id"`
-	CreatedAt  time.Time      `json:"created_at"`
-	Status     CheckoutStatus `json:"status"`
-	ShippedAt  *time.Time     `json:"shipped_at,omitempty"`
-	ReceivedAt *time.Time     `json:"received_at,omitempty"`
-	TotalCents uint64         `json:"total_cents"`
-	Items      []CheckoutItem `json:"items" gorm:"-"`
+	ID          uint64         `json:"id"`
+	CreatedAt   time.Time      `json:"created_at"`
+	Status      CheckoutStatus `json:"status"`
+	ShippedAt   *time.Time     `json:"shipped_at,omitempty"`
+	ReceivedAt  *time.Time     `json:"received_at,omitempty"`
+	CancelledAt *time.Time     `json:"cancelled_at,omitempty"`
+	TotalCents  uint64         `json:"total_cents"`
+	Items       []CheckoutItem `json:"items" gorm:"-"`
 }
 
 type CheckoutRepository interface {
 	Checkout(context.Context, uint64, []CartLine, Idempotency) (CheckoutOrder, bool, error)
 	RecentCheckouts(context.Context, uint64, int) ([]CheckoutOrder, error)
 	ReceiveCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
+	CancelCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 }
 
 type CheckoutService struct{ repo CheckoutRepository }
@@ -84,4 +88,11 @@ func (s *CheckoutService) Receive(ctx context.Context, buyerID, id uint64) (Chec
 		return CheckoutOrder{}, ErrInvalidOrder
 	}
 	return s.repo.ReceiveCheckout(ctx, buyerID, id)
+}
+
+func (s *CheckoutService) Cancel(ctx context.Context, buyerID, id uint64) (CheckoutOrder, error) {
+	if buyerID == 0 || id == 0 {
+		return CheckoutOrder{}, ErrInvalidOrder
+	}
+	return s.repo.CancelCheckout(ctx, buyerID, id)
 }

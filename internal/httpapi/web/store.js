@@ -32,7 +32,8 @@ const errors = {
   merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
   merchant_product_not_found: '该商品不属于当前店铺。',
   price_changed: '商品价格已变化，请核对刷新后的金额，再提交。',
-  checkout_not_shipped: '商品还在备货，发货后才能确认收货。',
+  checkout_not_shipped: '该订单当前不能确认收货，请查看最新状态。',
+  checkout_not_cancellable: '订单已发货或完成，不能取消。',
   checkout_sku_unavailable: '该商品已不可普通结算，请将其从购物车移除。',
   invalid_request: '请检查商品资料、金额、库存和活动时间。',
   merchant_role_required: '请使用商户账号访问商户中心。',
@@ -599,12 +600,27 @@ async function checkout() {
   }
 }
 const checkoutStatuses = {
-  pending_shipment: ['待发货', '演示订单将在约 15 秒后自动发货。'],
+  pending_shipment: ['待发货', '发货前可取消；演示订单约 15 秒后自动发货。'],
   shipped: ['待收货', '演示商品已发货，可确认收货。'],
   received: ['已完成', '已确认收货。'],
+  cancelled: ['已取消', '订单已取消，商品库存已回补。'],
 };
 let renderedCheckouts = '';
-async function receiveCheckout(id, button) {
+let pendingCheckoutCancellation;
+function openCheckoutCancellation(id, button) {
+  if (!onOrders() || !canCart() || ui.busy) return;
+  pendingCheckoutCancellation = { id, button, owner: scope() };
+  $('checkout-cancel-copy').textContent = `确定取消普通订单 #${id}？取消成功后商品将恢复可售，不会自动加回购物车。`;
+  $('checkout-cancel-dialog').showModal();
+}
+$('checkout-cancel-confirm').addEventListener('click', () => {
+  const action = pendingCheckoutCancellation;
+  const dialog = $('checkout-cancel-dialog');
+  if (!dialog.open || !action || action.owner !== scope()) return;
+  dialog.close();
+  changeCheckout(action.id, action.button, 'cancel');
+});
+async function changeCheckout(id, button, action) {
   if (!onOrders() || !canCart() || ui.busy) return;
   const activeScope = scope();
   const feedback = $('checkout-feedback');
@@ -612,12 +628,16 @@ async function receiveCheckout(id, button) {
   button.disabled = true;
   feedback.textContent = '';
   try {
-    await api(`/checkout/orders/${encodeURIComponent(id)}/receive`, { method: 'POST', identity: ui.scope });
+    await api(`/checkout/orders/${encodeURIComponent(id)}/${action}`, { method: 'POST', identity: ui.scope });
     if (activeScope !== scope()) return;
-    feedback.textContent = `普通订单 #${id} 已确认收货。`;
+    feedback.textContent = `普通订单 #${id} ${action === 'cancel' ? '已取消，库存已回补。' : '已确认收货。'}`;
     await refreshCheckouts();
+    if (action === 'cancel' && activeScope === scope()) await refresh('products');
   } catch (err) {
-    if (activeScope === scope() && !sessionChanged(err)) feedback.textContent = message(err);
+    if (activeScope === scope() && !sessionChanged(err)) {
+      feedback.textContent = message(err);
+      await refreshCheckouts();
+    }
   } finally {
     button.disabled = false;
     busy(false);
@@ -642,7 +662,7 @@ async function refreshCheckouts({ quiet = false } = {}) {
         const [label, hint] = checkoutStatuses[o.status] ?? ['状态未知', '请稍后重试。'];
         details.append(element('p', 'small muted', `普通订单 #${o.id} · ${new Date(o.created_at).toLocaleString('zh-CN')}`));
         details.append(element('h2', '', o.items.map((i) => `${i.name} × ${i.quantity}（${price.format(i.unit_price_cents / 100)}/件）`).join('、')));
-        const progressedAt = o.received_at ?? o.shipped_at;
+        const progressedAt = o.cancelled_at ?? o.received_at ?? o.shipped_at;
         details.append(element('p', 'small muted', progressedAt ? `${hint} ${new Date(progressedAt).toLocaleString('zh-CN')}` : hint));
         const amount = element('div', 'order-actions');
         amount.append(element('span', 'tag', label), element('strong', 'price', price.format(o.total_cents / 100)));
@@ -650,7 +670,13 @@ async function refreshCheckouts({ quiet = false } = {}) {
           const button = element('button', 'button primary', '确认收货');
           button.type = 'button';
           button.setAttribute('aria-label', `确认收货：普通订单 #${o.id}`);
-          button.addEventListener('click', () => receiveCheckout(o.id, button));
+          button.addEventListener('click', () => changeCheckout(o.id, button, 'receive'));
+          amount.append(button);
+        } else if (o.status === 'pending_shipment') {
+          const button = element('button', 'button secondary', '取消订单');
+          button.type = 'button';
+          button.setAttribute('aria-label', `取消订单：普通订单 #${o.id}`);
+          button.addEventListener('click', () => openCheckoutCancellation(o.id, button));
           amount.append(button);
         }
         row.append(details, amount);
@@ -754,6 +780,8 @@ async function initializeSession({ landing = false } = {}) {
   if ($('round-dialog').open) $('round-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();
+  if ($('checkout-cancel-dialog').open) $('checkout-cancel-dialog').close();
+  pendingCheckoutCancellation = null;
   renderedCheckouts = '';
   $('checkout-order-list').replaceChildren();
   $('checkout-order-info').textContent = '';

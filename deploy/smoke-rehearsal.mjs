@@ -58,7 +58,8 @@ await expect(404, '/readyz');
 await expect(404, '/healthz');
 await expect(401, '/orders');
 await expect(404, '/campaigns', { method: 'POST' });
-if (args.includes('--checkout')) await checkoutSmoke();
+if (args.includes('--cancel')) await cancellationSmoke();
+else if (args.includes('--checkout')) await checkoutSmoke();
 else if (args.includes('--merchant')) await merchantSmoke();
 else if (args.includes('--accounts')) await accountsSmoke();
 else await orderSmoke();
@@ -323,4 +324,42 @@ async function checkoutSmoke() {
   const latest = JSON.parse((await expect(200, '/products')).body);
   for (const p of products) assert.equal(latest.find((q) => q.sku_id === p.sku_id).available, p.available - 1);
   console.log('HTTPS checkout verified: two-SKU purchase, rejection, replay, exact inventory, isolated history, automatic shipment, and idempotent receipt.');
+}
+
+async function cancellationSmoke() {
+  const path = '/checkout/orders';
+  const session = await expect(200, '/session', { method: 'POST' });
+  const cookie = secureCookie(session, '__Host-flashsale_visitor');
+  const { scope } = JSON.parse(session.body);
+  const other = await newVisitor();
+  const catalog = async () => JSON.parse((await expect(200, '/products')).body);
+  const products = (await catalog()).filter((p) => p.sku_id.startsWith('SHOP-') && !p.campaign_only && p.available >= 2);
+  assert.equal(products.length, 2);
+  const items = products.map((p, i) => ({ sku_id: p.sku_id, quantity: i + 1, expected_price_cents: p.price_cents }));
+  const write = { method: 'POST', cookie, scope };
+  const submit = { ...write, key: randomUUID(), json: { items } };
+  const order = JSON.parse((await expect(201, path, submit)).body);
+  const cancelPath = `${path}/${order.id}/cancel`;
+  assert.equal(order.status, 'pending_shipment');
+  const deducted = await catalog();
+  for (const [i, p] of products.entries()) {
+    const stock = deducted.find((q) => q.sku_id === p.sku_id);
+    assert.equal(stock.available, p.available - items[i].quantity);
+    assert.equal(stock.sold, p.sold + items[i].quantity);
+  }
+  await expect(403, cancelPath, { ...write, site: 'https://example.invalid' });
+  await expect(404, cancelPath, { method: 'POST', cookie: other });
+  const cancelled = JSON.parse((await expect(200, cancelPath, write)).body);
+  assert.ok(cancelled.cancelled_at);
+  assert.deepEqual(cancelled, { ...order, status: 'cancelled', cancelled_at: cancelled.cancelled_at });
+  assert.deepEqual(JSON.parse((await expect(200, cancelPath, write)).body), cancelled);
+  await expect(409, `${path}/${order.id}/receive`, write);
+  assert.deepEqual(JSON.parse((await expect(200, path, submit)).body), cancelled);
+  assert.deepEqual(JSON.parse((await expect(200, path, { cookie, scope })).body), [cancelled]);
+  const restored = await catalog();
+  for (const p of products) {
+    const stock = restored.find((q) => q.sku_id === p.sku_id);
+    for (const field of ['available', 'reserved', 'sold']) assert.equal(stock[field], p[field]);
+  }
+  console.log('HTTPS cancellation verified: cross-origin and cross-buyer rejection, two-SKU stock restoration, idempotent cancellation and checkout replay.');
 }

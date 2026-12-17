@@ -211,6 +211,8 @@ func handleError(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "checkout_sku_unavailable")
 	case errors.Is(err, order.ErrCheckoutNotShipped):
 		fail(c, http.StatusConflict, "checkout_not_shipped")
+	case errors.Is(err, order.ErrCheckoutNotCancellable):
+		fail(c, http.StatusConflict, "checkout_not_cancellable")
 	case errors.Is(err, order.ErrPriceChanged):
 		fail(c, http.StatusConflict, "price_changed")
 	case errors.Is(err, order.ErrOutOfStock):

@@ -11,9 +11,11 @@ $fresh = "$tag-fresh"
 $old = "$tag-old"
 $api = "$tag-api"
 $files = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../db/init') -Filter '*.sql' | Sort-Object Name)
-$backfill = '010_checkout_fulfillment.sql'
-$upgrade = $files | Where-Object Name -eq $backfill
-if (!$upgrade) { throw "Missing migration: $backfill" }
+$fulfillment = '010_checkout_fulfillment.sql'
+$cancellation = '011_checkout_cancellation.sql'
+foreach ($migration in @($fulfillment, $cancellation)) {
+    if (!($files | Where-Object Name -eq $migration)) { throw "Missing migration: $migration" }
+}
 
 function New-Hex { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | ForEach-Object { $_.ToString('x2') }) }
 $secret = New-Hex
@@ -64,7 +66,7 @@ try {
     Write-Host 'Fresh database: full migration set booted and API is ready.'
     Invoke-Docker rm -fv $api $fresh | Out-Null
 
-    Start-Database $old ($files | Where-Object Name -lt $backfill)
+    Start-Database $old ($files | Where-Object Name -lt $fulfillment)
     $insert = @"
 INSERT INTO checkout_orders (id, buyer_id, request_key, request_hash, total_cents, created_at)
 VALUES (42, 42, 'upgrade', UNHEX(REPEAT('00', 32)), 3900, UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE);
@@ -72,20 +74,22 @@ INSERT INTO checkout_items (order_id, sku_id, name, quantity, unit_price_cents)
 VALUES (42, 'SHOP-DESKMAT', 'Upgrade snapshot', 1, 3900);
 "@
     Invoke-SQL $old $insert
-    $apiFlags = Api-Options $old
-    Invoke-Docker run -d --name $api @apiFlags $ApiImage | Out-Null
-    Wait-Docker {
-        $state = docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $api
-        $LASTEXITCODE -eq 0 -and $state -eq 'exited 1'
-    } 'API refusal on old schema' 10
-    $refused = Invoke-Docker logs $api 2>&1
-    if (($refused -join "`n") -notmatch 'checkout schema not ready.*010_checkout_fulfillment\.sql') {
-        throw "API exited without a checkout migration diagnostic: $($refused -join ' ')"
+    foreach ($migration in @($fulfillment, $cancellation)) {
+        $apiFlags = Api-Options $old
+        Invoke-Docker run -d --name $api @apiFlags $ApiImage | Out-Null
+        Wait-Docker {
+            $state = docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $api
+            $LASTEXITCODE -eq 0 -and $state -eq 'exited 1'
+        } 'API refusal on old schema' 10
+        $refused = Invoke-Docker logs $api 2>&1
+        if (($refused -join "`n") -notmatch ('checkout schema not ready.*' + [regex]::Escape($migration))) {
+            throw "API exited without a checkout migration diagnostic: $($refused -join ' ')"
+        }
+        Invoke-Docker rm -fv $api | Out-Null
+        Write-Host "Old database: API refused startup before applying $migration."
+        $upgrade = $files | Where-Object Name -eq $migration
+        Invoke-SQL $old (Get-Content -Raw -Encoding utf8 -LiteralPath $upgrade.FullName)
     }
-    Invoke-Docker rm -fv $api | Out-Null
-    Write-Host 'Old database at 009: API refused startup and identified the missing migration.'
-
-    Invoke-SQL $old (Get-Content -Raw -Encoding utf8 -LiteralPath $upgrade.FullName)
     Start-ReadyApi $old
     $query = 'SELECT CONCAT_WS("|", o.status, o.total_cents, i.name, i.quantity, i.unit_price_cents) FROM checkout_orders o JOIN checkout_items i ON i.order_id = o.id WHERE o.id = 42'
     $snapshot = Invoke-SQL $old $query

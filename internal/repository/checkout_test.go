@@ -238,3 +238,132 @@ func TestMySQLCheckoutFulfillment(t *testing.T) {
 		t.Fatalf("fulfillment touched inventory: %+v %v", stock, err)
 	}
 }
+
+func TestMySQLCheckoutCancellation(t *testing.T) {
+	db, _, _ := mysqlTestAPI(t, 0)
+	db2, _, _ := mysqlTestAPI(t, 0)
+	ctx := t.Context()
+	ra, rb := repository.NewMySQL(db), repository.NewMySQL(db2)
+	a, b := order.NewCheckoutService(ra), order.NewCheckoutService(rb)
+	buyer, other := testMerchantBuyer(t), testMerchantBuyer(t)
+	firstSKU, secondSKU := fmt.Sprintf("IT-CANCEL-%X-A", buyer), fmt.Sprintf("IT-CANCEL-%X-B", buyer)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if err := db.Exec(statement, args...).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, query := range []string{
+			"DELETE i FROM checkout_items i JOIN checkout_orders o ON o.id=i.order_id WHERE o.buyer_id = ?",
+			"DELETE FROM checkout_orders WHERE buyer_id = ?",
+		} {
+			if err := db.Exec(query, buyer).Error; err != nil {
+				t.Error(err)
+			}
+		}
+		for _, table := range []string{"products", "inventory"} {
+			if err := db.Exec("DELETE FROM "+table+" WHERE sku_id IN ?", []string{firstSKU, secondSKU}).Error; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for _, sku := range []string{firstSKU, secondSKU} {
+		exec("INSERT INTO inventory (sku_id, available) VALUES (?, 5)", sku)
+		exec("INSERT INTO products (sku_id, name, description, category, price_cents, display_order) VALUES (?, 'Fixture', 'Fixture', 'Fixture', 800, 200)", sku)
+	}
+	lines := []order.CartLine{
+		{Item: order.Item{SKUID: secondSKU, Quantity: 1}, ExpectedPriceCents: 800},
+		{Item: order.Item{SKUID: firstSKU, Quantity: 2}, ExpectedPriceCents: 800},
+	}
+	create := func(key string) order.CheckoutOrder {
+		t.Helper()
+		o, replay, err := a.Submit(ctx, buyer, lines, key)
+		if err != nil || replay || o.Status != order.CheckoutPendingShipment || o.CancelledAt != nil {
+			t.Fatalf("new order: %+v %t %v", o, replay, err)
+		}
+		return o
+	}
+	assertStock := func(sku string, available, sold int64) {
+		t.Helper()
+		stock, err := ra.Inventory(ctx, sku)
+		if err != nil || stock.Available != available || stock.Reserved != 0 || stock.Sold != sold {
+			t.Fatalf("stock %s: %+v %v", sku, stock, err)
+		}
+	}
+	purchase := create("cancel-once")
+	if _, err := b.Cancel(ctx, other, purchase.ID); !errors.Is(err, order.ErrOrderNotFound) {
+		t.Fatalf("other buyer could detect or cancel order: %v", err)
+	}
+	// Force the second credit to fail, after the first SKU has been updated.
+	exec("UPDATE inventory SET sold = 0 WHERE sku_id = ?", secondSKU)
+	if _, err := a.Cancel(ctx, buyer, purchase.ID); err == nil {
+		t.Fatal("cancellation succeeded with inconsistent inventory")
+	}
+	assertStock(firstSKU, 3, 2)
+	assertStock(secondSKU, 4, 0)
+	if history, err := a.Recent(ctx, buyer); err != nil || len(history) != 1 || !reflect.DeepEqual(history[0], purchase) {
+		t.Fatalf("failed credit changed order: %+v %v", history, err)
+	}
+	exec("UPDATE inventory SET sold = 1 WHERE sku_id = ?", secondSKU)
+
+	type cancellation struct {
+		order.CheckoutOrder
+		err error
+	}
+	start := make(chan struct{})
+	cancellations := make(chan cancellation, 2)
+	for _, s := range []*order.CheckoutService{a, b} {
+		go func() {
+			<-start
+			o, err := s.Cancel(ctx, buyer, purchase.ID)
+			cancellations <- cancellation{o, err}
+		}()
+	}
+	close(start)
+	one, two := <-cancellations, <-cancellations
+	if one.err != nil || two.err != nil || !reflect.DeepEqual(one.CheckoutOrder, two.CheckoutOrder) || one.Status != order.CheckoutCancelled || one.CancelledAt == nil || one.CancelledAt.Before(purchase.CreatedAt) || one.ShippedAt != nil || one.ReceivedAt != nil || one.TotalCents != purchase.TotalCents || !reflect.DeepEqual(one.Items, purchase.Items) {
+		t.Fatalf("two equal cancellations preserving snapshot expected: %+v %+v", one, two)
+	}
+	if _, err := b.Receive(ctx, buyer, purchase.ID); !errors.Is(err, order.ErrCheckoutNotShipped) {
+		t.Fatalf("cancelled order could be received: %v", err)
+	}
+	if replayed, replay, err := b.Submit(ctx, buyer, lines, "cancel-once"); err != nil || !replay || !reflect.DeepEqual(replayed, one.CheckoutOrder) {
+		t.Fatalf("replay recreated the cancelled order: %+v %t %v", replayed, replay, err)
+	}
+	assertStock(firstSKU, 5, 0)
+	assertStock(secondSKU, 5, 0)
+
+	// The already cancelled order is also old enough but must be ignored.
+	due := create("race-shipment")
+	exec("UPDATE checkout_orders SET created_at = UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE WHERE id IN ?", []uint64{purchase.ID, due.ID})
+	race := make(chan struct{})
+	shipment := make(chan struct {
+		count int64
+		err   error
+	}, 1)
+	go func() {
+		<-race
+		n, err := rb.ShipDueCheckouts(ctx, 50)
+		shipment <- struct {
+			count int64
+			err   error
+		}{n, err}
+	}()
+	close(race)
+	cancelled, cancelErr := a.Cancel(ctx, buyer, due.ID)
+	shipped := <-shipment
+	if shipped.err != nil {
+		t.Fatal(shipped.err)
+	}
+	switch {
+	case cancelErr == nil && shipped.count == 0 && cancelled.Status == order.CheckoutCancelled:
+		assertStock(firstSKU, 5, 0)
+		assertStock(secondSKU, 5, 0)
+	case errors.Is(cancelErr, order.ErrCheckoutNotCancellable) && shipped.count == 1:
+		assertStock(firstSKU, 3, 2)
+		assertStock(secondSKU, 4, 1)
+	default:
+		t.Fatalf("expected exactly one of ship or cancel: %+v %v; rows shipped: %d", cancelled, cancelErr, shipped.count)
+	}
+}

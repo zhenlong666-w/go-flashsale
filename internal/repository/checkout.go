@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 
 	"flashsale/internal/order"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-const checkoutColumns = "id, total_cents, created_at, status, shipped_at, received_at"
+const checkoutColumns = "id, total_cents, created_at, status, shipped_at, received_at, cancelled_at"
 
 type checkoutItemRow struct {
 	OrderID            uint64
@@ -21,7 +22,7 @@ type checkoutItemRow struct {
 // without reading order data or modifying the database.
 func (r *MySQL) CheckCheckoutSchema(ctx context.Context) error {
 	return r.db.WithContext(ctx).Exec(`SELECT o.id, o.buyer_id, o.request_key, o.request_hash,
-        o.total_cents, o.created_at, o.status, o.shipped_at, o.received_at,
+        o.total_cents, o.created_at, o.status, o.shipped_at, o.received_at, o.cancelled_at,
         i.order_id, i.sku_id, i.name, i.quantity, i.unit_price_cents
         FROM checkout_orders o JOIN checkout_items i ON i.order_id = o.id LIMIT 0`).Error
 }
@@ -113,14 +114,23 @@ func (r *MySQL) RecentCheckouts(ctx context.Context, buyer uint64, limit int) ([
 	return rows, checkoutItems(db, rows)
 }
 
-// ShipDueCheckouts advances a bounded, ordered batch. InnoDB rechecks the
-// pending predicate under its write lock, so a competing worker cannot stamp
-// the same order again. The queue is durable across API restarts.
+// ShipDueCheckouts reads an indexed, bounded candidate batch without locks.
+// It then takes write locks by primary key (like cancellation), not by the
+// shipment queue index. Recheck eligibility at write time: the candidate read
+// can race another worker or a buyer cancellation.
 func (r *MySQL) ShipDueCheckouts(ctx context.Context, limit int) (int64, error) {
-	result := r.db.WithContext(ctx).Exec(`UPDATE checkout_orders
-        SET status = ?, shipped_at = UTC_TIMESTAMP(6)
-        WHERE status = ? AND created_at <= UTC_TIMESTAMP(6) - INTERVAL 15 SECOND
-        ORDER BY created_at, id LIMIT ?`, order.CheckoutShipped, order.CheckoutPendingShipment, limit)
+	db := r.db.WithContext(ctx)
+	var ids []uint64
+	err := db.Table("checkout_orders").
+		Where("status = ? AND created_at <= UTC_TIMESTAMP(6) - INTERVAL 15 SECOND", order.CheckoutPendingShipment).
+		Order("created_at, id").Limit(limit).Pluck("id", &ids).Error
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	result := db.Exec(`UPDATE checkout_orders FORCE INDEX (PRIMARY)
+		SET status = ?, shipped_at = UTC_TIMESTAMP(6)
+		WHERE id IN ? AND status = ? AND created_at <= UTC_TIMESTAMP(6) - INTERVAL 15 SECOND
+		ORDER BY id`, order.CheckoutShipped, ids, order.CheckoutPendingShipment)
 	return result.RowsAffected, result.Error
 }
 
@@ -155,6 +165,55 @@ func (r *MySQL) ReceiveCheckout(ctx context.Context, buyerID, id uint64) (order.
 		}
 		result = rows[0]
 		return nil
+	})
+	if err != nil {
+		return order.CheckoutOrder{}, err
+	}
+	return result, nil
+}
+
+// CancelCheckout serializes with shipment on the order row, then restores
+// the immutable order quantities in the same SKU lock order as checkout.
+func (r *MySQL) CancelCheckout(ctx context.Context, buyerID, id uint64) (order.CheckoutOrder, error) {
+	var result order.CheckoutOrder
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		owned := func() *gorm.DB {
+			return tx.Table("checkout_orders").Where("buyer_id = ? AND id = ?", buyerID, id)
+		}
+		if err := owned().Select(checkoutColumns).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&result).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return order.ErrOrderNotFound
+			}
+			return err
+		}
+		if result.Status != order.CheckoutPendingShipment && result.Status != order.CheckoutCancelled {
+			return order.ErrCheckoutNotCancellable
+		}
+		rows := []order.CheckoutOrder{result}
+		if err := checkoutItems(tx, rows); err != nil {
+			return err
+		}
+		result = rows[0]
+		if result.Status == order.CheckoutCancelled {
+			return nil // No extra stock credit or timestamp change on retry.
+		}
+		if len(result.Items) == 0 {
+			return fmt.Errorf("checkout %d has no inventory snapshot", id)
+		}
+		for _, item := range result.Items {
+			credit := tx.Exec(`UPDATE inventory SET available = available + ?, sold = sold - ?
+				WHERE sku_id = ? AND sold >= ?`, item.Quantity, item.Quantity, item.SKUID, item.Quantity)
+			if credit.Error != nil {
+				return credit.Error
+			}
+			if credit.RowsAffected != 1 {
+				return fmt.Errorf("cannot restore checkout %d stock for SKU %s", id, item.SKUID)
+			}
+		}
+		if err := owned().Updates(map[string]any{"status": order.CheckoutCancelled, "cancelled_at": gorm.Expr("UTC_TIMESTAMP(6)")}).Error; err != nil {
+			return err
+		}
+		return owned().Select("status, cancelled_at").Take(&result).Error
 	})
 	if err != nil {
 		return order.CheckoutOrder{}, err

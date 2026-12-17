@@ -131,7 +131,7 @@ func run() error {
 		err := repo.CheckCheckoutSchema(ctx)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("checkout schema not ready: apply missing 009_checkout.sql and 010_checkout_fulfillment.sql migrations in order: %w", err)
+			return fmt.Errorf("checkout schema not ready: apply missing migrations in order: 009_checkout.sql, 010_checkout_fulfillment.sql, 011_checkout_cancellation.sql: %w", err)
 		}
 	}
 	var trustedProxy []string

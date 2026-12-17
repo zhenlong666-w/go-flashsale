@@ -141,6 +141,16 @@
       <button type="submit" class="primary">确认开场</button>
     </form>
   </dialog>
+  <dialog id="checkout-cancel-dialog" aria-labelledby="checkout-cancel-title" aria-describedby="checkout-cancel-copy">
+    <form method="dialog" class="detail-copy">
+      <h2 id="checkout-cancel-title">取消普通订单</h2>
+      <p id="checkout-cancel-copy" class="muted"></p>
+      <div class="actions">
+        <button class="secondary" value="keep" autofocus>保留订单</button>
+        <button class="primary" id="checkout-cancel-confirm" type="button">确认取消</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="detail" aria-labelledby="detail-name">
     <form method="dialog" class="dialog-close"><button aria-label="关闭商品详情">×</button></form>
     <div id="detail-art" class="art" aria-hidden="true"></div>
