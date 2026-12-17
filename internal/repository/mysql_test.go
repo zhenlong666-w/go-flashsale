@@ -29,7 +29,7 @@ import (
 func TestMySQLReservation(t *testing.T) {
 	dsn := os.Getenv("MYSQL_TEST_DSN")
 	if dsn == "" {
-		t.Skip("set MYSQL_TEST_DSN to a local demo/test database initialized with db/init/001_schema.sql")
+		t.Skip("set MYSQL_TEST_DSN to a local demo/test database initialized with db/init SQL migrations")
 	}
 	gin.SetMode(gin.TestMode)
 	oldWriter := gin.DefaultWriter
@@ -57,6 +57,7 @@ func TestMySQLReservation(t *testing.T) {
 	client := &http.Client{Timeout: 12 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	verifyIdempotency(t, db, client, first.URL, second.URL)
+	verifyCampaigns(t, db, client, first.URL, second.URL)
 
 	t.Run("100 requests across two API instances compete for one unit", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 1)
@@ -234,11 +235,15 @@ type response struct {
 }
 
 func reserve(client *http.Client, url string, buyer uint64, items []order.Item, key ...string) response {
-	body, err := json.Marshal(order.Request{BuyerID: buyer, Items: items})
+	return postJSON(client, url+"/orders", order.Request{BuyerID: buyer, Items: items}, key...)
+}
+
+func postJSON(client *http.Client, url string, value any, key ...string) response {
+	body, err := json.Marshal(value)
 	if err != nil {
 		return response{err: err}
 	}
-	req, err := http.NewRequest(http.MethodPost, url+"/orders", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return response{err: err}
 	}

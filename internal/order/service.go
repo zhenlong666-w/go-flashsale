@@ -33,8 +33,9 @@ type Item struct {
 }
 
 type Request struct {
-	BuyerID uint64 `json:"buyer_id"`
-	Items   []Item `json:"items"`
+	BuyerID    uint64 `json:"buyer_id"`
+	CampaignID uint64 `json:"-"`
+	Items      []Item `json:"items"`
 }
 
 // Idempotency is scoped to the authenticated buyer in a real application.
@@ -45,25 +46,28 @@ type Idempotency struct {
 }
 
 type Reservation struct {
-	ID        uint64    `json:"id"`
-	BuyerID   uint64    `json:"buyer_id"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Items     []Item    `json:"items"`
+	ID         uint64    `json:"id"`
+	BuyerID    uint64    `json:"buyer_id"`
+	CampaignID *uint64   `json:"campaign_id,omitempty"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Items      []Item    `json:"items"`
 }
 
 type Inventory struct {
-	SKUID     string `json:"sku_id" gorm:"column:sku_id"`
-	Available int64  `json:"available"`
-	Reserved  int64  `json:"reserved"`
-	Sold      int64  `json:"sold"`
+	SKUID        string `json:"sku_id" gorm:"column:sku_id"`
+	Available    int64  `json:"available"`
+	Reserved     int64  `json:"reserved"`
+	Sold         int64  `json:"sold"`
+	CampaignOnly bool   `json:"campaign_only"`
 }
 
 // Repository receives validated items sorted by SKU; Reserve is atomic.
 type Repository interface {
 	Reserve(ctx context.Context, req Request, idem Idempotency) (Reservation, bool, error)
 	Inventory(ctx context.Context, sku string) (Inventory, error)
+	CreateCampaign(ctx context.Context, campaign Campaign) (Campaign, error)
 	Get(ctx context.Context, id uint64) (Reservation, error)
 	Confirm(ctx context.Context, id uint64) (Reservation, error)
 }
@@ -77,18 +81,22 @@ func (s *Service) Reserve(ctx context.Context, req Request, key string) (Reserva
 	if err != nil {
 		return Reservation{}, false, err
 	}
+	return s.reserve(ctx, normalized, key, normalized.Items)
+}
+
+func (s *Service) reserve(ctx context.Context, req Request, key string, hashInput any) (Reservation, bool, error) {
 	var idem Idempotency
 	if key != "" {
 		if !requestKeyFormat.MatchString(key) {
 			return Reservation{}, false, ErrInvalidOrder
 		}
-		data, err := json.Marshal(normalized.Items)
+		data, err := json.Marshal(hashInput)
 		if err != nil {
 			return Reservation{}, false, err
 		}
 		idem = Idempotency{Key: key, Digest: sha256.Sum256(data)}
 	}
-	return s.repo.Reserve(ctx, normalized, idem)
+	return s.repo.Reserve(ctx, req, idem)
 }
 
 func (s *Service) Inventory(ctx context.Context, sku string) (Inventory, error) {
@@ -108,7 +116,7 @@ func (s *Service) Confirm(ctx context.Context, id uint64) (Reservation, error) {
 
 func normalize(req Request) (Request, error) {
 	const maxLines, maxQuantity = 50, 10000
-	if req.BuyerID == 0 || len(req.Items) == 0 || len(req.Items) > maxLines {
+	if req.BuyerID == 0 || req.CampaignID != 0 || len(req.Items) == 0 || len(req.Items) > maxLines {
 		return Request{}, ErrInvalidOrder
 	}
 	quantities := make(map[string]int64, len(req.Items))

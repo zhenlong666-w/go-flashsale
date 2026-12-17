@@ -12,7 +12,7 @@ import (
 
 func toReservation(row orderRow, items []order.Item) order.Reservation {
 	return order.Reservation{
-		ID: row.ID, BuyerID: row.BuyerID, Status: row.Status,
+		ID: row.ID, BuyerID: row.BuyerID, CampaignID: row.CampaignID, Status: row.Status,
 		CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt, Items: items,
 	}
 }
@@ -107,6 +107,11 @@ func (r *MySQL) transition(ctx context.Context, id uint64, confirm bool) (order.
 			items, err := orderItems(tx, id)
 			if err != nil {
 				return err
+			}
+			if to == order.Expired && row.CampaignID != nil {
+				if err := releaseCampaignClaim(tx, row); err != nil {
+					return err
+				}
 			}
 			for _, item := range items {
 				result := tx.Exec(stockSQL, item.Quantity, item.Quantity, item.SKUID, item.Quantity)

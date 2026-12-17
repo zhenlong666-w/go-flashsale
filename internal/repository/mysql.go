@@ -15,11 +15,12 @@ type MySQL struct{ db *gorm.DB }
 func NewMySQL(db *gorm.DB) *MySQL { return &MySQL{db: db} }
 
 type orderRow struct {
-	ID        uint64
-	BuyerID   uint64
-	Status    string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID         uint64
+	BuyerID    uint64
+	CampaignID *uint64
+	Status     string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
 }
 
 type orderItemRow struct {
@@ -43,14 +44,28 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request, idem order.Idemp
 				if err != nil {
 					return err
 				}
-				// Matching normalized items are immutable; return current order status.
-				result, replay = toReservation(row, req.Items), true
+				items, err := orderItems(tx, row.ID)
+				if err != nil {
+					return err
+				}
+				result, replay = toReservation(row, items), true
 				return nil
 			}
 		}
-		for _, item := range req.Items {
+		itemsToReserve := req.Items
+		var campaign order.Campaign
+		if req.CampaignID != 0 {
+			var err error
+			campaign, err = claimCampaign(tx, req.CampaignID, req.BuyerID)
+			if err != nil {
+				return err
+			}
+			row.CampaignID = &campaign.ID
+			itemsToReserve = []order.Item{{SKUID: campaign.SKUID, Quantity: 1}}
+		}
+		for _, item := range itemsToReserve {
 			result := tx.Exec(`UPDATE inventory SET available = available - ?, reserved = reserved + ?
-				WHERE sku_id = ? AND available >= ?`, item.Quantity, item.Quantity, item.SKUID, item.Quantity)
+				WHERE sku_id = ? AND available >= ? AND campaign_only = ?`, item.Quantity, item.Quantity, item.SKUID, item.Quantity, req.CampaignID != 0)
 			if result.Error != nil {
 				return fmt.Errorf("reserve %s: %w", item.SKUID, result.Error)
 			}
@@ -64,12 +79,15 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request, idem order.Idemp
 		if err := tx.Raw("SELECT UTC_TIMESTAMP(6) AS created_at, UTC_TIMESTAMP(6) + INTERVAL 15 MINUTE AS expires_at").Scan(&clock).Error; err != nil {
 			return fmt.Errorf("read order timestamps: %w", err)
 		}
+		if row.CampaignID != nil && (clock.CreatedAt.Before(campaign.StartsAt) || !clock.CreatedAt.Before(campaign.EndsAt)) {
+			return order.ErrCampaignInactive
+		}
 		row.CreatedAt, row.ExpiresAt = clock.CreatedAt, clock.ExpiresAt
 		if err := tx.Table("orders").Create(&row).Error; err != nil {
 			return fmt.Errorf("insert order: %w", err)
 		}
-		items := make([]orderItemRow, 0, len(req.Items))
-		for _, item := range req.Items {
+		items := make([]orderItemRow, 0, len(itemsToReserve))
+		for _, item := range itemsToReserve {
 			items = append(items, orderItemRow{OrderID: row.ID, SKUID: item.SKUID, Quantity: item.Quantity})
 		}
 		if err := tx.Table("order_items").Create(&items).Error; err != nil {
@@ -84,7 +102,12 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request, idem order.Idemp
 				return fmt.Errorf("could not link request to order %d", row.ID)
 			}
 		}
-		result = toReservation(row, req.Items)
+		if row.CampaignID != nil {
+			if err := finishCampaignClaim(tx, row); err != nil {
+				return err
+			}
+		}
+		result = toReservation(row, itemsToReserve)
 		return nil
 	})
 	if err != nil {

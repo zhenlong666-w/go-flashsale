@@ -1,6 +1,6 @@
-# Go 限量下单与库存预占服务
+# Go 秒杀与库存预占服务
 
-面向秒杀下单的本地练习项目。当前已实现库存预占、成交确认和超时释放：Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB；**先验证库存预占正确，再做完整的秒杀活动**。
+一个本机可运行的 Go 秒杀后端：支持单 SKU 活动、活动时间窗、每人限购、库存预占、订单确认、超时释放和请求幂等。Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB。
 
 ## 本机运行
 
@@ -44,11 +44,43 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 ```powershell
 Get-Content -Raw db/init/002_order_expiry.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
 Get-Content -Raw db/init/003_order_idempotency.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
+Get-Content -Raw db/init/004_campaigns.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
 ```
+
+## 秒杀活动演示
+
+`POST /campaigns` 创建活动（本机演示管理接口），活动开始时间包含、结束时间不包含，使用 MySQL 的 UTC 时间判断。`POST /campaigns/:id/orders` 只接收 `buyer_id`，服务端从活动取 SKU，每单固定 1 件。
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+$now = [DateTimeOffset]::UtcNow
+$campaignBody = @{
+    sku_id = 'FLASH-KEYBOARD'
+    starts_at = $now.AddMinutes(-1).ToString('o')
+    ends_at = $now.AddMinutes(10).ToString('o')
+} | ConvertTo-Json
+$campaign = Invoke-RestMethod "$base/campaigns" -Method Post -ContentType application/json -Body $campaignBody
+$params = @{
+    Uri = "$base/campaigns/$($campaign.id)/orders"
+    Method = 'Post'
+    ContentType = 'application/json'
+    Body = '{"buyer_id":1001}'
+    Headers = @{ 'Idempotency-Key' = 'flash-1001-1' }
+}
+$order = Invoke-RestMethod @params           # 201，创建预占订单
+Invoke-RestMethod @params                    # 200，返回同一订单
+$params.Headers['Idempotency-Key'] = 'flash-1001-2'
+Invoke-RestMethod @params                    # 409 campaign_buyer_limit
+```
+
+- `FLASH-KEYBOARD` 初始 10 件，是秒杀专用库存，普通下单接口不能购买。不同活动如果配置同一个 SKU，会共用这个库存池；限购按活动独立计算。
+- 同一买家的待确认订单占一个名额；已确认永久占用该活动的名额；后台成功释放过期订单时，同时恢复库存和名额。活动仍有效时，可以换新 Key 再抢；旧 Key 始终返回旧单。
+- 活动时间窗约束的是下单；已抢到的订单仍有独立的 15 分钟确认期限。请求在库存行锁上等待并跨过活动结束时间时，服务端会重新校时并回滚。未开始或已结束返回 `409 campaign_inactive`。
+- 账户仍是本地演示字段，没有真实登录和权限控制，也没有支付或公网部署配置。
 
 ## 下单幂等
 
-客户端重试时可在 `POST /orders` 加 `Idempotency-Key`，如 `-Headers @{ 'Idempotency-Key' = 'checkout-42' }`。同一买家、同一 Key、相同商品和数量会返回原订单（首次 `201`，重试 `200`）；同 Key 改请求内容返回 `409 idempotency_conflict`。SKU 顺序或拆行不影响判断。缺货等回滚不会消耗 Key，不带 Key 的请求不享受重试去重。
+客户端重试时可在 `POST /orders` 加 `Idempotency-Key`，如 `-Headers @{ 'Idempotency-Key' = 'checkout-42' }`。同一买家、同一 Key、相同商品和数量会返回原订单（首次 `201`，重试 `200`）；同 Key 改请求内容返回 `409 idempotency_conflict`。SKU 顺序或拆行不影响判断。缺货等回滚不会消耗 Key，不带 Key 的请求不享受重试去重。秒杀订单同样支持 Key；同一买家不能把 Key 用在不同活动或普通订单上。示例中新建第二场活动时，请更换示例 Key。
 
 ## 运行验收测试
 
@@ -61,10 +93,9 @@ go test -count=1 -v ./...
 
 - 100 个并发请求分给两个服务抢 1 件，断言 `1 × 201`、`99 × 409`，数据库中只有一笔订单和一件预占。
 - 第一个 SKU 有货、第二个缺货，断言第一个 SKU 回滚且没有落下订单。
-
 - 多次确认和清理交叉执行、锁等待跨过截止时间、过期后启动新清理器，验证库存不重复变动。
-
 - 两个服务并发收到同一 Key，断言只创建一笔订单；再验证改请求内容冲突、缺货回滚不消耗 Key。
+- 同一用户发 24 个不同 Key 到两个实例，断言 `1 × 201`、`23 × 409 campaign_buyer_limit`；验证过期后释放名额、普通下单不能绕开活动、库存锁等待跨过活动结束时间时回滚。
 
 ## 先读这三处
 
@@ -74,4 +105,4 @@ go test -count=1 -v ./...
 
 ## 下一步
 
-- 第 4 步：单 SKU 限量活动、开抢时间和每人限购，随后再加入限流与压测。
+- 增加单实例的下单并发保护，再加入可复现的本机压测。

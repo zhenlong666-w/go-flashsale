@@ -17,38 +17,43 @@ func New(service *order.Service) *gin.Engine {
 	router.Use(gin.Logger(), gin.Recovery())
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	router.POST("/orders", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		var req order.Request
-		if err := c.ShouldBindJSON(&req); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				fail(c, http.StatusRequestEntityTooLarge, "body_too_large")
-				return
-			}
-			fail(c, http.StatusBadRequest, "invalid_order")
+		if !bindBody(c, &req) {
+			return
+		}
+		respondOrder(c, func(ctx context.Context, key string) (order.Reservation, bool, error) {
+			return service.Reserve(ctx, req, key)
+		})
+	})
+	router.POST("/campaigns", func(c *gin.Context) {
+		var req order.CampaignRequest
+		if !bindBody(c, &req) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		defer cancel()
-		keys := c.Request.Header.Values("Idempotency-Key")
-		var key string
-		if len(keys) != 0 {
-			if len(keys) != 1 || keys[0] == "" {
-				fail(c, http.StatusBadRequest, "invalid_idempotency_key")
-				return
-			}
-			key = keys[0]
-		}
-		reservation, replay, err := service.Reserve(ctx, req, key)
+		campaign, err := service.CreateCampaign(ctx, req)
 		if err != nil {
 			handleError(c, err)
 			return
 		}
-		if replay {
-			c.JSON(http.StatusOK, reservation)
+		c.JSON(http.StatusCreated, campaign)
+	})
+	router.POST("/campaigns/:id/orders", func(c *gin.Context) {
+		var req struct {
+			BuyerID uint64 `json:"buyer_id"`
+		}
+		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+		if err != nil || id == 0 {
+			fail(c, http.StatusBadRequest, "invalid_campaign_id")
 			return
 		}
-		c.JSON(http.StatusCreated, reservation)
+		if !bindBody(c, &req) {
+			return
+		}
+		respondOrder(c, func(ctx context.Context, key string) (order.Reservation, bool, error) {
+			return service.ReserveCampaign(ctx, id, req.BuyerID, key)
+		})
 	})
 	orderByID := func(action func(context.Context, uint64) (order.Reservation, error)) gin.HandlerFunc {
 		return func(c *gin.Context) {
@@ -82,6 +87,44 @@ func New(service *order.Service) *gin.Engine {
 	return router
 }
 
+func bindBody(c *gin.Context, req any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	if err := c.ShouldBindJSON(req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			fail(c, http.StatusRequestEntityTooLarge, "body_too_large")
+		} else {
+			fail(c, http.StatusBadRequest, "invalid_request")
+		}
+		return false
+	}
+	return true
+}
+
+func respondOrder(c *gin.Context, reserve func(context.Context, string) (order.Reservation, bool, error)) {
+	keys := c.Request.Header.Values("Idempotency-Key")
+	var key string
+	if len(keys) != 0 {
+		if len(keys) != 1 || keys[0] == "" {
+			fail(c, http.StatusBadRequest, "invalid_idempotency_key")
+			return
+		}
+		key = keys[0]
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	reservation, replay, err := reserve(ctx, key)
+	if err != nil {
+		handleError(c, err)
+		return
+	}
+	if replay {
+		c.JSON(http.StatusOK, reservation)
+		return
+	}
+	c.JSON(http.StatusCreated, reservation)
+}
+
 func handleError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, order.ErrInvalidOrder):
@@ -90,6 +133,14 @@ func handleError(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "stock_unavailable")
 	case errors.Is(err, order.ErrIdempotencyConflict):
 		fail(c, http.StatusConflict, "idempotency_conflict")
+	case errors.Is(err, order.ErrCampaignNotFound):
+		fail(c, http.StatusNotFound, "campaign_not_found")
+	case errors.Is(err, order.ErrCampaignInactive):
+		fail(c, http.StatusConflict, "campaign_inactive")
+	case errors.Is(err, order.ErrCampaignSKU):
+		fail(c, http.StatusConflict, "sku_not_campaign_stock")
+	case errors.Is(err, order.ErrCampaignBuyerLimit):
+		fail(c, http.StatusConflict, "campaign_buyer_limit")
 	case errors.Is(err, order.ErrOrderExpired):
 		fail(c, http.StatusConflict, "order_expired")
 	case errors.Is(err, order.ErrOrderNotFound):
