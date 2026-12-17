@@ -13,7 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func bindMerchantBody(c *gin.Context, value any) bool {
+func bindStrictBody(c *gin.Context, value any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
 	d.DisallowUnknownFields()
 	return d.Decode(value) == nil && errors.Is(d.Decode(new(any)), io.EOF)
@@ -69,14 +69,14 @@ func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.Merchan
 	}))
 	group.POST("/products", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {
 		var req order.MerchantProductRequest
-		if !bindMerchantBody(c, &req) {
+		if !bindStrictBody(c, &req) {
 			return nil, order.ErrInvalidOrder
 		}
 		return service.Publish(ctx, owner(c), req)
 	}))
 	group.POST("/products/:sku/campaigns", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {
 		var req order.MerchantRoundRequest
-		if !bindMerchantBody(c, &req) {
+		if !bindStrictBody(c, &req) {
 			return nil, order.ErrInvalidOrder
 		}
 		return service.OpenRound(ctx, owner(c), c.Param("sku"), req)

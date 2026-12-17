@@ -166,6 +166,7 @@ func run() error {
 					Login:   ratelimit.NewKeyedRedis(client, "flashsale:auth:login:v1:", 12, time.Minute),
 				}
 			}
+			config.Checkout = order.NewCheckoutService(repo)
 			config.VisitorLimits.Address = ratelimit.NewKeyedRedis(client, "flashsale:public:address:v1:", 120, 10*time.Second)
 			config.VisitorLimits.Write = ratelimit.NewKeyedRedis(client, "flashsale:public:write:v1:", 6, 10*time.Second)
 			config.Ready = func(ctx context.Context) error {

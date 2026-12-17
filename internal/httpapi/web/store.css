@@ -217,3 +217,8 @@ dialog::backdrop { background: #20130faa; }
   .merchant-layout { grid-template-columns: 1fr; }
   .utility .wrap { font-size: 11px; }
 }
+
+.cart-summary { display: flex; align-items: center; justify-content: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 16px; }
+.cart-summary p { margin: 0; }
+.cart-controls select { padding: 8px; font: inherit; }
+#checkout-history { margin-bottom: 24px; }

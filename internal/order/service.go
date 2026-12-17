@@ -28,7 +28,7 @@ const (
 )
 
 type Item struct {
-	SKUID    string `json:"sku_id"`
+	SKUID    string `json:"sku_id" gorm:"column:sku_id"`
 	Quantity int64  `json:"quantity"`
 }
 

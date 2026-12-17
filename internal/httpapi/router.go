@@ -20,6 +20,7 @@ type Admission struct {
 type Config struct {
 	Accounts      AccountConfig
 	Merchant      *order.MerchantService
+	Checkout      *order.CheckoutService
 	Admission     Admission
 	Visitors      *VisitorSessions // nil selects trusted local mode
 	VisitorLimits VisitorLimits
@@ -42,20 +43,28 @@ func New(service *order.Service, config Config) *gin.Engine {
 		api.Use(limitVisitor(config.VisitorLimits.Address, addressRateKey, "visitor_address_limited"))
 		visitorWrite = limitVisitor(config.VisitorLimits.Write, visitorRateKey, "visitor_write_limited")
 	}
+	checkoutFeature := func(c *gin.Context) {
+		if visitors != nil && config.Checkout != nil {
+			c.Header("X-Storefront-Checkout", "1")
+		}
+	}
 	if visitors != nil && config.Accounts.Service != nil {
 		auth := newAccountAPI(visitors, config.Accounts)
 		auth.register(api)
 		if config.Merchant != nil {
 			auth.registerMerchant(api, config.Merchant, visitorWrite)
 		}
-		api.POST("/session", auth.bootstrap)
+		api.POST("/session", checkoutFeature, auth.bootstrap)
 		protectedRead, protectedWrite = auth.requireBuyer(false), auth.requireBuyer(true)
 	} else {
-		api.POST("/session", visitors.bootstrap)
+		api.POST("/session", checkoutFeature, visitors.bootstrap)
 	}
 	registerStorefrontAPI(api, service, protectedRead)
 	admitOrder := orderAdmission(config.Admission.MaxInFlight)
 	limitOrder := limitOrderRate(config.Admission.RateLimiter, visitors != nil)
+	if visitors != nil && config.Checkout != nil {
+		registerCheckout(api, config.Checkout, protectedRead, protectedWrite, visitorWrite, admitOrder)
+	}
 	if visitors == nil {
 		api.POST("/orders", admitOrder, limitOrder, func(c *gin.Context) {
 			var req order.Request
@@ -198,6 +207,10 @@ func handleError(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "merchant_catalog_limit")
 	case errors.Is(err, order.ErrMerchantCampaign):
 		fail(c, http.StatusConflict, "merchant_campaign_busy")
+	case errors.Is(err, order.ErrCheckoutSKU):
+		fail(c, http.StatusConflict, "checkout_sku_unavailable")
+	case errors.Is(err, order.ErrPriceChanged):
+		fail(c, http.StatusConflict, "price_changed")
 	case errors.Is(err, order.ErrOutOfStock):
 		fail(c, http.StatusConflict, "stock_unavailable")
 	case errors.Is(err, order.ErrIdempotencyConflict):

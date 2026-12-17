@@ -58,7 +58,8 @@ await expect(404, '/readyz');
 await expect(404, '/healthz');
 await expect(401, '/orders');
 await expect(404, '/campaigns', { method: 'POST' });
-if (args.includes('--merchant')) await merchantSmoke();
+if (args.includes('--checkout')) await checkoutSmoke();
+else if (args.includes('--merchant')) await merchantSmoke();
 else if (args.includes('--accounts')) await accountsSmoke();
 else await orderSmoke();
 
@@ -262,4 +263,37 @@ async function merchantSmoke() {
   assert.equal(Object.hasOwn(storeOrder, 'buyer_id'), false);
   assert.deepEqual(JSON.parse((await expect(200, '/merchant/orders', options(bCookie))).body), []);
   console.log('HTTPS storefront verified: shop publishes, buyer reserves and replays, owner sees confirmed order, other shop is isolated.');
+}
+
+async function checkoutSmoke() {
+  const path = '/checkout/orders';
+  await expect(401, path);
+  const session = await expect(200, '/session', { method: 'POST' });
+  assert.equal(session.headers['x-storefront-checkout'], '1');
+  const cookie = secureCookie(session, '__Host-flashsale_visitor');
+  const scope = JSON.parse(session.body).scope;
+  const other = await newVisitor();
+  const products = JSON.parse((await expect(200, '/products')).body)
+    .filter((p) => p.sku_id.startsWith('SHOP-') && !p.campaign_only && p.available >= 1);
+  assert.equal(products.length, 2);
+  const items = products.map((p) => ({ sku_id: p.sku_id, quantity: 1, expected_price_cents: p.price_cents }));
+  const key = randomUUID();
+  const options = { method: 'POST', cookie, scope, key, json: { items } };
+  await expect(403, path, { ...options, site: 'https://example.invalid' });
+  await expect(400, path, { ...options, key: undefined });
+  await expect(400, path, { ...options, json: { items, buyer_id: 42 } });
+  const stale = await expect(409, path, { ...options, json: { items: [items[0], { ...items[1], expected_price_cents: 1 }] } });
+  assert.equal(JSON.parse(stale.body).error, 'price_changed');
+  const order = JSON.parse((await expect(201, path, options)).body);
+  assert.equal(order.total_cents, items.reduce((total, item) => total + item.expected_price_cents * item.quantity, 0));
+  assert.deepEqual(order.items.map((item) => item.name).sort(), products.map((product) => product.name).sort());
+  const replay = JSON.parse((await expect(200, path, { ...options, json: { items: [...items].reverse() } })).body);
+  assert.deepEqual(replay, order);
+  const conflict = await expect(409, path, { ...options, json: { items: items.slice(0, 1) } });
+  assert.equal(JSON.parse(conflict.body).error, 'idempotency_conflict');
+  assert.deepEqual(JSON.parse((await expect(200, path, { cookie, scope })).body), [order]);
+  assert.deepEqual(JSON.parse((await expect(200, path, { cookie: other })).body), []);
+  const latest = JSON.parse((await expect(200, '/products')).body);
+  for (const p of products) assert.equal(latest.find((q) => q.sku_id === p.sku_id).available, p.available - 1);
+  console.log('HTTPS checkout verified: two-SKU purchase, rejection, replay, exact inventory, and isolated history.');
 }

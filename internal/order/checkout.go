@@ -1,0 +1,67 @@
+package order
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+)
+
+var (
+	ErrCheckoutSKU  = errors.New("SKU is not a regular storefront product")
+	ErrPriceChanged = errors.New("catalog price changed")
+)
+
+type CartLine struct {
+	Item
+	ExpectedPriceCents uint32 `json:"expected_price_cents"`
+}
+
+type CheckoutItem struct {
+	Item
+	Name           string `json:"name"`
+	UnitPriceCents uint32 `json:"unit_price_cents"`
+}
+
+type CheckoutOrder struct {
+	ID         uint64         `json:"id"`
+	CreatedAt  time.Time      `json:"created_at"`
+	TotalCents uint64         `json:"total_cents"`
+	Items      []CheckoutItem `json:"items" gorm:"-"`
+}
+
+type CheckoutRepository interface {
+	Checkout(context.Context, uint64, []CartLine, Idempotency) (CheckoutOrder, bool, error)
+	RecentCheckouts(context.Context, uint64, int) ([]CheckoutOrder, error)
+}
+
+type CheckoutService struct{ repo CheckoutRepository }
+
+func NewCheckoutService(repo CheckoutRepository) *CheckoutService { return &CheckoutService{repo} }
+
+func (s *CheckoutService) Submit(ctx context.Context, buyerID uint64, lines []CartLine, key string) (CheckoutOrder, bool, error) {
+	if buyerID == 0 || !requestKeyFormat.MatchString(key) || len(lines) == 0 || len(lines) > 20 {
+		return CheckoutOrder{}, false, ErrInvalidOrder
+	}
+	lines = append([]CartLine(nil), lines...)
+	sort.Slice(lines, func(i, j int) bool { return lines[i].SKUID < lines[j].SKUID })
+	for i, line := range lines {
+		if !skuFormat.MatchString(line.SKUID) || line.Quantity < 1 || line.Quantity > 10 || line.ExpectedPriceCents == 0 || (i > 0 && lines[i-1].SKUID == line.SKUID) {
+			return CheckoutOrder{}, false, ErrInvalidOrder
+		}
+	}
+	data, err := json.Marshal(lines)
+	if err != nil {
+		return CheckoutOrder{}, false, err
+	}
+	return s.repo.Checkout(ctx, buyerID, lines, Idempotency{Key: key, Digest: sha256.Sum256(data)})
+}
+
+func (s *CheckoutService) Recent(ctx context.Context, buyerID uint64) ([]CheckoutOrder, error) {
+	if buyerID == 0 {
+		return nil, ErrInvalidOrder
+	}
+	return s.repo.RecentCheckouts(ctx, buyerID, 30)
+}

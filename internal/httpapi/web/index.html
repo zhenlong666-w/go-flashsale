@@ -18,7 +18,7 @@
       <input id="search-input" type="search" placeholder="搜索商品、类目或店铺" maxlength="80">
       <button class="primary" type="submit">搜索</button>
     </form>
-    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">秒杀商城</a><a href="#orders" id="nav-orders">我的订单</a><a href="#merchant" id="nav-merchant" hidden>商户工作台</a></nav>
+    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">商城首页</a><a href="#cart" id="nav-cart" hidden>购物车 <span id="cart-count">0</span></a><a href="#orders" id="nav-orders">我的订单</a><a href="#merchant" id="nav-merchant" hidden>商户工作台</a></nav>
     <label class="account" id="local-account" hidden>演示身份 <select id="buyer"><option value="1001">买家 1001</option><option value="1002">买家 1002</option><option value="1003">买家 1003</option></select></label>
     <div id="store-account" class="account account-tools" hidden>
       <span id="account-label">访客身份</span>
@@ -48,9 +48,10 @@
       </div>
       </div>
       <div class="service-strip" aria-label="秒杀规则"><span><b>01</b> 每场限购一件</span><span><b>02</b> 抢到后预占 15 分钟</span><span><b>03</b> 模拟确认，不扣款</span></div>
-      <div class="section-head" id="catalog"><div><span class="eyebrow">FLASH SALE</span><h2>专场商品</h2></div><p>库存约每 5 秒更新</p></div>
+      <div class="section-head" id="catalog"><div><span class="eyebrow">SHOP &amp; FLASH SALE</span><h2>全部商品</h2></div><p>库存约每 5 秒更新</p></div>
       <div class="filters" role="group" aria-label="筛选活动状态">
         <button type="button" data-filter="all" aria-pressed="true">全部 <span id="count-all">0</span></button>
+        <button type="button" data-filter="regular" aria-pressed="false">普通商品 <span id="count-regular">0</span></button>
         <button type="button" data-filter="live" aria-pressed="false">正在秒杀 <span id="count-live">0</span></button>
         <button type="button" data-filter="future" aria-pressed="false">即将开抢 <span id="count-future">0</span></button>
       </div>
@@ -58,10 +59,18 @@
       <p id="shop-info" role="status">正在读取商品…</p>
       <div id="products" class="product-grid"></div>
     </section>
+    <section id="cart" aria-labelledby="cart-title" hidden>
+      <div class="section-head"><div><span class="eyebrow">SHOPPING CART</span><h1 id="cart-title">购物车</h1></div><a href="#catalog">继续购物 →</a></div>
+      <p class="muted">购物车仅用于普通商品，不预留库存。提交时由服务端核对价格和库存，不产生费用。</p>
+      <div id="cart-list" class="orders"></div>
+      <div class="cart-summary"><p>预计合计 <strong class="price" id="cart-total">—</strong></p><button type="button" class="primary" id="checkout-submit" disabled>提交模拟订单</button></div>
+      <p id="cart-info" class="feedback" role="status"></p>
+    </section>
     <section id="orders" aria-labelledby="orders-title" hidden>
       <div class="section-head"><div><span class="eyebrow">ORDER CENTER</span><h1 id="orders-title">我的订单</h1></div><a href="#shop">返回商城 →</a></div>
-      <p class="muted">显示当前身份最近 30 笔订单。待确认订单超时后，库存会自动释放。</p>
-      <p id="order-info" role="status"></p><div id="order-list" class="orders"></div>
+      <p class="muted">显示当前身份的订单。待确认的秒杀订单超时后，库存会自动释放。</p>
+      <div id="checkout-history" hidden><h2>普通订单</h2><p id="checkout-order-info" role="status"></p><div id="checkout-order-list" class="orders"></div></div>
+      <h2>秒杀订单</h2><p id="order-info" role="status"></p><div id="order-list" class="orders"></div>
     </section>
     <section id="merchant" aria-labelledby="merchant-title" hidden>
       <div class="section-head"><div><span class="eyebrow">MERCHANT CENTER</span><h1 id="merchant-title">商户工作台</h1></div><a href="#shop">返回商城 →</a></div>
@@ -136,10 +145,10 @@
     <form method="dialog" class="dialog-close"><button aria-label="关闭商品详情">×</button></form>
     <div id="detail-art" class="art" aria-hidden="true"></div>
     <div class="detail-copy"><span class="eyebrow" id="detail-tag"></span><h2 id="detail-name"></h2><p class="muted" id="detail-desc"></p><p class="price" id="detail-price"></p>
-      <dl class="stock"><div><dt>可抢</dt><dd id="available">—</dd></div><div><dt>已预占</dt><dd id="reserved">—</dd></div><div><dt>已成交</dt><dd id="sold">—</dd></div></dl>
+      <dl class="stock"><div><dt id="available-label">可抢</dt><dd id="available">—</dd></div><div><dt>已预占</dt><dd id="reserved">—</dd></div><div><dt>已成交</dt><dd id="sold">—</dd></div></dl>
       <p id="detail-time" class="muted"></p><p id="detail-info" class="feedback" role="status"></p>
-      <div class="actions"><button type="button" class="primary" id="purchase" disabled></button><button type="button" class="secondary" id="open-orders" hidden>查看我的订单</button></div>
-      <p class="small muted">仅用于演示，商品价格不参与结算。</p>
+      <div class="actions"><button type="button" class="primary" id="purchase" disabled></button><button type="button" class="secondary" id="open-cart" hidden>查看购物车</button><button type="button" class="secondary" id="open-orders" hidden>查看我的订单</button></div>
+      <p class="small muted" id="detail-note">仅用于演示，不产生费用。</p>
     </div>
   </dialog>
   <footer class="wrap foot">闪购集 · Go 秒杀商城 <span>真实库存 · 模拟成交 · 不产生收费</span></footer>
