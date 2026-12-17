@@ -1,4 +1,5 @@
 USE flashsale;
+SET NAMES utf8mb4;
 
 CREATE TABLE products (
     sku_id VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,

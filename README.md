@@ -99,11 +99,12 @@ node deploy/smoke-rehearsal.mjs --accounts
 
 ### 已有 MySQL 卷升级
 
-空卷会自动执行 `db/init`；旧卷不会。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
+空卷会自动执行 `db/init`；旧卷不会。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。如果 `006` 已成功应用，只执行 `007`。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
 
 ```powershell
 docker @rehearsal up -d --wait mysql
 Get-Content -Raw -Encoding utf8 db/init/006_accounts.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/007_catalog_text_encoding.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 # 确认 SQL 成功后再启动新版 API。
 docker @rehearsal up -d --build --wait
 ```
