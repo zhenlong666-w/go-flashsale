@@ -15,7 +15,9 @@ import (
 	"flashsale/internal/expiry"
 	"flashsale/internal/httpapi"
 	"flashsale/internal/order"
+	"flashsale/internal/ratelimit"
 	"flashsale/internal/repository"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
@@ -57,9 +59,39 @@ func run() error {
 	pool.SetMaxIdleConns(10)
 	pool.SetConnMaxLifetime(3 * time.Minute)
 
+	rate := 32
+	if value := os.Getenv("ORDER_RATE_LIMIT"); value != "" {
+		n, err := strconv.ParseUint(value, 10, 32)
+		if err != nil || n > 100000 {
+			return fmt.Errorf("ORDER_RATE_LIMIT must be an integer from 0 to 100000")
+		}
+		rate = int(n)
+	}
+	admission := httpapi.Admission{MaxInFlight: maxInFlight}
+	if rate > 0 {
+		redisURL := os.Getenv("REDIS_URL")
+		if redisURL == "" {
+			redisURL = "redis://127.0.0.1:16379/0"
+		}
+		opts, err := redis.ParseURL(redisURL)
+		if err != nil {
+			return errors.New("invalid REDIS_URL; expected a Redis connection URL")
+		}
+		opts.DialTimeout = 100 * time.Millisecond
+		opts.ReadTimeout = 100 * time.Millisecond
+		opts.WriteTimeout = 100 * time.Millisecond
+		opts.PoolTimeout = 100 * time.Millisecond
+		opts.ContextTimeoutEnabled = true
+		opts.DialerRetries = 1
+		opts.MaxRetries = -1
+		client := redis.NewClient(opts)
+		defer client.Close()
+		admission.RateLimiter = ratelimit.NewRedis(client, "flashsale:order-rate:v1", rate, time.Second)
+	}
+
 	repo := repository.NewMySQL(db)
 	srv := &http.Server{
-		Addr: addr, Handler: httpapi.New(order.NewService(repo), maxInFlight),
+		Addr: addr, Handler: httpapi.New(order.NewService(repo), admission),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
@@ -77,7 +109,7 @@ func run() error {
 	}()
 	done := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", addr, "max_order_in_flight", maxInFlight)
+		slog.Info("listening", "addr", addr, "max_order_in_flight", maxInFlight, "shared_order_limit_per_second", rate)
 		done <- srv.ListenAndServe()
 	}()
 	select {

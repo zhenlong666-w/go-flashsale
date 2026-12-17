@@ -181,6 +181,12 @@ func TestMySQLReservation(t *testing.T) {
 
 func mysqlTestAPI(t *testing.T, maxInFlight int) (*gorm.DB, *http.Client, [2]string) {
 	t.Helper()
+	local := httpapi.Admission{MaxInFlight: maxInFlight}
+	return mysqlTestAPIWithAdmission(t, [2]httpapi.Admission{local, local})
+}
+
+func mysqlTestAPIWithAdmission(t *testing.T, admissions [2]httpapi.Admission) (*gorm.DB, *http.Client, [2]string) {
+	t.Helper()
 	dsn := os.Getenv("MYSQL_TEST_DSN")
 	if dsn == "" {
 		t.Skip("set MYSQL_TEST_DSN to a local demo/test database initialized with db/init SQL migrations")
@@ -190,7 +196,7 @@ func mysqlTestAPI(t *testing.T, maxInFlight int) (*gorm.DB, *http.Client, [2]str
 	gin.DefaultWriter = io.Discard
 	t.Cleanup(func() { gin.DefaultWriter = oldWriter })
 
-	open := func() (*gorm.DB, *httptest.Server) {
+	open := func(admission httpapi.Admission) (*gorm.DB, *httptest.Server) {
 		t.Helper()
 		db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 		if err != nil {
@@ -203,12 +209,12 @@ func mysqlTestAPI(t *testing.T, maxInFlight int) (*gorm.DB, *http.Client, [2]str
 		pool.SetMaxOpenConns(20)
 		pool.SetMaxIdleConns(10)
 		t.Cleanup(func() { _ = pool.Close() })
-		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), maxInFlight))
+		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), admission))
 		t.Cleanup(server.Close)
 		return db, server
 	}
-	db, first := open()
-	_, second := open()
+	db, first := open(admissions[0])
+	_, second := open(admissions[1])
 	client := &http.Client{Timeout: 12 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	return db, client, [2]string{first.URL, second.URL}
@@ -237,9 +243,10 @@ func confirm(client *http.Client, url string, id uint64) response {
 }
 
 type response struct {
-	status int
-	body   string
-	err    error
+	status     int
+	retryAfter string
+	body       string
+	err        error
 }
 
 func reserve(client *http.Client, url string, buyer uint64, items []order.Item, key ...string) response {
@@ -265,7 +272,7 @@ func postJSON(client *http.Client, url string, value any, key ...string) respons
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
-	return response{status: res.StatusCode, body: string(data), err: err}
+	return response{status: res.StatusCode, retryAfter: res.Header.Get("Retry-After"), body: string(data), err: err}
 }
 
 func fixtures(t *testing.T, db *gorm.DB, quantities ...int) (uint64, []string) {

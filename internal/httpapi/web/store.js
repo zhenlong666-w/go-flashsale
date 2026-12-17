@@ -19,6 +19,7 @@ const errors = {
   campaign_inactive: '当前活动不在可抢时间内。',
   campaign_not_found: '场次不存在，请刷新商品后重试。',
   stock_unavailable: '商品库存不足，可能已被其他买家抢走。',
+  order_rate_limited: '下单请求太集中，请稍等后重试。',
   order_busy: '当前请求较多，请稍等后重试。重试不会重复扣库存。',
   order_expired: '订单已超过确认期限，库存将自动释放。',
   order_not_found: '没有找到这笔订单。',

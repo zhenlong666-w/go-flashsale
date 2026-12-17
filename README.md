@@ -1,6 +1,6 @@
 # Go 秒杀与库存预占服务
 
-一个可本机体验的 Go 秒杀商城，包含商品首页、商品详情、活动和订单中心。后端支持单 SKU 活动、活动时间窗、每人限购、库存预占、订单确认、超时释放和请求幂等。Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB。
+一个可本机体验的 Go 秒杀商城，包含商品首页、商品详情、活动和订单中心。后端支持单 SKU 活动、活动时间窗、每人限购、库存预占、订单确认、超时释放和请求幂等。Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB，Redis 用于多实例共享下单限频。
 
 项目从库存正确性到浏览器演示的开发顺序、验收和提交见 [开发主线](DEVELOPMENT.md)。
 
@@ -9,7 +9,7 @@
 需要 Go（本项目 `go.mod` 声明 Go 1.27.5）和已启动的 Docker Desktop。在项目根目录执行：
 
 ```powershell
-docker compose up -d --wait mysql
+docker compose up -d --wait
 go run ./cmd/api
 ```
 
@@ -17,7 +17,7 @@ go run ./cmd/api
 
 项目无需 Node.js 运行前端。Go 在同一个端口提供网页和 API。首页调用 `GET /products`（商品、真实库存和最近场次），订单中心用 `GET /orders?buyer_id=1001` 读数据库中的最近 30 笔。没有真实登录、收费或配送。**当前是本机模式，不要直接暴露到公网。**
 
-MySQL 仅绑定 `127.0.0.1:13307`，API 默认监听 `127.0.0.1:8080`。另开 PowerShell 验证（`/healthz` 是 JSON 健康检查，不是首页）：
+MySQL 仅绑定 `127.0.0.1:13307`，Redis 仅绑定 `127.0.0.1:16379`，API 默认监听 `127.0.0.1:8080`。另开 PowerShell 验证（`/healthz` 是 JSON 健康检查，不是首页）：
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8080/healthz
@@ -41,7 +41,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 
 确认和过期释放都先锁同一订单行，再按 MySQL 的时间做状态判断。即使后台还没来得及更新状态，已过期的订单也不能确认。库存变化与状态更新在同一事务；清理器启动时会立即扫描已有过期单。
 
-接口：`GET /orders/:id`、`POST /orders/:id/confirm`、`GET /healthz`（仅探测 HTTP 进程）、`GET /inventory/:sku`、`POST /orders`（成功 `201` / 缺货 `409`）。可用 `HTTP_ADDR`、`MYSQL_DSN` 覆盖本机默认配置。示例账号和 `buyer_id` 仅用于本地演示，没有身份认证，不对公网开放。Docker 数据卷会保留数据，`db/init` 只在空卷初始化时执行。停止数据库用 `docker compose stop mysql`，不会清除数据。
+接口：`GET /orders/:id`、`POST /orders/:id/confirm`、`GET /healthz`（仅探测 HTTP 进程）、`GET /inventory/:sku`、`POST /orders`（成功 `201` / 缺货 `409`）。可用 `HTTP_ADDR`、`MYSQL_DSN` 覆盖本机默认配置。示例账号和 `buyer_id` 仅用于本地演示，没有身份认证，不对公网开放。Docker 数据卷会保留数据，`db/init` 只在空卷初始化时执行。停止依赖用 `docker compose stop`，不会清除 MySQL 数据。Redis 的限频计数是临时数据，重启会清空。
 
 ### 升级已有的本地数据库
 
@@ -95,20 +95,40 @@ Invoke-RestMethod @params                    # 409 campaign_buyer_limit
 
 这限制的是**正在处理的下单数**，不是每秒请求数，也不跨实例；两个实例默认各 16 个名额。正确性还是由 MySQL 事务保证，验收测试关闭这一保护，避免把入场拒绝误算成库存冲突。
 
+## Redis：多实例共享下单限频
+
+```powershell
+docker compose ps
+docker compose exec redis redis-cli ping  # PONG
+```
+
+请求先经过 **Go channel 并发门**（单实例默认最多 16 个正在处理的创建请求），再用 **Redis Lua 固定窗口**控制所有实例通过的下单请求总数（默认 32 次/秒）。`POST /orders` 和 `POST /campaigns/:id/orders` 共用额度，重试和无效的创建请求也占额度。超额返回 `429 order_rate_limited` 和 `Retry-After`，窗口到期自动恢复；读商品、查单和确认不消耗这份额度。固定窗口在交界处仍可能出现短时突发，额度也不按访客分配。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `REDIS_URL` | `redis://127.0.0.1:16379/0` | Redis 连接地址；同一部署的实例使用同一个 Redis DB 和相同限额，不同部署用独立 Redis DB 或服务 |
+| `ORDER_RATE_LIMIT` | `32` | 共享窗口内最多放行的创建请求数；设为 `0` 可显式关闭 Redis 限频 |
+| `ORDER_MAX_IN_FLIGHT` | `16` | 每个进程的创建请求并发上限；设为 `0` 可关闭本机并发门，仅建议隔离测试时使用 |
+
+Redis 不可用时，创建请求在短超时后回退到本机并发门，并记录警告。MySQL 仍是库存、限购、幂等和订单状态的唯一权威；Redis 不缓存或扣减库存。`/healthz` 只探测 API 进程，Redis 状态单看 Compose。这是保护数据库入口的共享总量限制，不是公网访客防滥用或访问控制。
+
 ## 运行验收测试
 
 ```powershell
 $env:MYSQL_TEST_DSN = 'flashsale:flashsale_dev@tcp(127.0.0.1:13307)/flashsale?parseTime=true&timeout=3s'
+$env:REDIS_TEST_URL = 'redis://127.0.0.1:16379/0'
 go test -count=1 -v ./...
 ```
 
-不设 `MYSQL_TEST_DSN` 时会跳过真实数据库测试。请只指向演示或测试数据库。集成测试起两个独立的 HTTP 服务，各用自己的数据库连接池，共用一个 MySQL：
+不设 `MYSQL_TEST_DSN` 时会跳过真实数据库测试；Redis 集成测试还需要 `REDIS_TEST_URL`。请只指向演示或测试环境。集成测试起两个独立的 HTTP 服务，各用自己的数据库连接池，共用一个 MySQL：
 
 - 100 个并发请求分给两个服务抢 1 件，断言 `1 × 201`、`99 × 409`，数据库中只有一笔订单和一件预占。
 - 第一个 SKU 有货、第二个缺货，断言第一个 SKU 回滚且没有落下订单。
 - 多次确认和清理交叉执行、锁等待跨过截止时间、过期后启动新清理器，验证库存不重复变动。
 - 两个服务并发收到同一 Key，断言只创建一笔订单；再验证改请求内容冲突、缺货回滚不消耗 Key。
 - 同一用户发 24 个不同 Key 到两个实例，断言 `1 × 201`、`23 × 409 campaign_buyer_limit`；验证过期后释放名额、普通下单不能绕开活动、库存锁等待跨过活动结束时间时回滚。
+
+- 用独立的 Redis 客户端连接两个 API 实例，验证共享额度、窗口到期恢复、订单确认不受影响，以及连接失败后幂等重放不重复扣库存。
 
 ## 本机压测
 

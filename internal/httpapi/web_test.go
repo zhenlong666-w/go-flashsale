@@ -10,7 +10,7 @@ import (
 )
 
 func TestStorefrontPageAndAssets(t *testing.T) {
-	router := New(order.NewService(nil), 16)
+	router := New(order.NewService(nil), Admission{MaxInFlight: 16})
 	for _, tc := range []struct{ path, contentType, marker string }{
 		{"/", "text/html", "闪购集"},
 		{"/assets/store.css", "text/css", ".product-grid"},
