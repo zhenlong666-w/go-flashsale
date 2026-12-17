@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read, write, limit, admit gin.HandlerFunc) {
+func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read, write, limit, admit, limitOrder gin.HandlerFunc) {
 	api.GET("/checkout/orders", read, func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
@@ -36,7 +36,7 @@ func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read
 		}
 		c.JSON(http.StatusOK, result)
 	})
-	api.POST("/checkout/orders", write, limit, admit, func(c *gin.Context) {
+	api.POST("/checkout/orders", write, limit, admit, limitOrder, func(c *gin.Context) {
 		keys := c.Request.Header.Values("Idempotency-Key")
 		if len(keys) != 1 || keys[0] == "" {
 			fail(c, http.StatusBadRequest, "invalid_idempotency_key")

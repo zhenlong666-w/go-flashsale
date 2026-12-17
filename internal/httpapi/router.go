@@ -63,7 +63,7 @@ func New(service *order.Service, config Config) *gin.Engine {
 	admitOrder := orderAdmission(config.Admission.MaxInFlight)
 	limitOrder := limitOrderRate(config.Admission.RateLimiter, visitors != nil)
 	if visitors != nil && config.Checkout != nil {
-		registerCheckout(api, config.Checkout, protectedRead, protectedWrite, visitorWrite, admitOrder)
+		registerCheckout(api, config.Checkout, protectedRead, protectedWrite, visitorWrite, admitOrder, limitOrder)
 	}
 	if visitors == nil {
 		api.POST("/orders", admitOrder, limitOrder, func(c *gin.Context) {
