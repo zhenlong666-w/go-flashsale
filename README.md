@@ -134,7 +134,7 @@ node deploy/smoke-rehearsal.mjs --accounts
 
 ### 已有 MySQL 卷升级
 
-空卷会自动执行 `db/init`；旧卷不会。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。按实际版本只执行缺少的迁移；已应用到 `009` 的库只需执行 `010`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
+空卷会自动执行 `db/init`；旧卷不会。启用普通购物车的 API 启动前会检查订单及履约字段，缺迁移时会退出，不会启动 HTTP 或发货 worker。若 API 不就绪，先查 `docker compose ... logs --tail=50 api`；看到 `checkout schema not ready` 时，确认连接的是正确的库，补齐缺失迁移再重启。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。按实际版本只执行缺少的迁移；已应用到 `009` 的库只需执行 `010`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
 
 ```powershell
 docker @rehearsal up -d --wait mysql
@@ -146,6 +146,17 @@ Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker @r
 # 确认 SQL 成功后再启动新版 API。
 docker @rehearsal up -d --build --wait
 ```
+
+### 发版自检（本机 Docker）
+
+在已经设置 `.env.rehearsal` 的本机，用 PowerShell 7 构建待发布镜像并执行：
+
+```powershell
+docker @rehearsal build api
+./deploy/verify-checkout-upgrade.ps1
+```
+
+脚本使用无端口映射的临时容器和独立网络，不读取演练或生产库，不使用现有数据库卷。验证空库全量初始化、`009` 漏升级被拒绝、应用 `010` 后重新就绪且旧订单快照保留；退出时清理脚本创建的临时资源。它不代替上线前的备份和外网验收。
 
 ### 公网演示（Linux 单机）
 

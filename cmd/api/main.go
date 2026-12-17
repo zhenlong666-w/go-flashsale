@@ -126,6 +126,14 @@ func run() error {
 			return errors.New("account schema not ready: apply 006_accounts.sql to the isolated demo database")
 		}
 	}
+	if visitors != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := repo.CheckCheckoutSchema(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("checkout schema not ready: apply missing 009_checkout.sql and 010_checkout_fulfillment.sql migrations in order: %w", err)
+		}
+	}
 	var trustedProxy []string
 	if value := os.Getenv("FLASHSALE_TRUSTED_PROXY_IP"); value != "" {
 		ip, err := netip.ParseAddr(value)

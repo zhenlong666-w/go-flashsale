@@ -17,6 +17,15 @@ type checkoutItemRow struct {
 	order.CheckoutItem `gorm:"embedded"`
 }
 
+// CheckCheckoutSchema validates the columns used by checkout and fulfillment
+// without reading order data or modifying the database.
+func (r *MySQL) CheckCheckoutSchema(ctx context.Context) error {
+	return r.db.WithContext(ctx).Exec(`SELECT o.id, o.buyer_id, o.request_key, o.request_hash,
+        o.total_cents, o.created_at, o.status, o.shipped_at, o.received_at,
+        i.order_id, i.sku_id, i.name, i.quantity, i.unit_price_cents
+        FROM checkout_orders o JOIN checkout_items i ON i.order_id = o.id LIMIT 0`).Error
+}
+
 func (r *MySQL) Checkout(ctx context.Context, buyer uint64, lines []order.CartLine, idem order.Idempotency) (result order.CheckoutOrder, replay bool, err error) {
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Claim the buyer/key first; a failed checkout rolls this row back as well.

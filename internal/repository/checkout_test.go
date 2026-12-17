@@ -15,6 +15,9 @@ func TestMySQLCartCheckout(t *testing.T) {
 	db2, _, _ := mysqlTestAPI(t, 0)
 	ctx := t.Context()
 	ra := repository.NewMySQL(db)
+	if err := ra.CheckCheckoutSchema(ctx); err != nil {
+		t.Fatalf("checkout schema: %v", err)
+	}
 	a := order.NewCheckoutService(ra)
 	b := order.NewCheckoutService(repository.NewMySQL(db2))
 	buyer, other := testMerchantBuyer(t), testMerchantBuyer(t)
