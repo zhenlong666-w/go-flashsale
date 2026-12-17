@@ -5,8 +5,11 @@ import { readFile } from 'node:fs/promises';
 import https from 'node:https';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const origin = 'https://localhost:18443';
 const args = process.argv.slice(2);
+const port = args.find((arg) => arg.startsWith('--port='))?.slice(7) ?? '18443';
+assert.match(port, /^[1-9]\d{0,4}$/, 'invalid rehearsal port');
+assert.ok(Number(port) <= 65535, 'invalid rehearsal port');
+const origin = `https://localhost:${port}`;
 const ca = await readFile(args.find((arg) => !arg.startsWith('--')) ?? '.rehearsal-ca.pem');
 
 function request(path, { method = 'GET', cookie, key, site = origin, json, scope } = {}) {

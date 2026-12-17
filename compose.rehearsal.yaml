@@ -1,11 +1,11 @@
-# Use only as an override and always pass -p flashsale-rehearsal.
+# Use only as an override and always pass an isolated project name with -p.
 services:
   edge:
     ports: !override
-      - "127.0.0.1:18443:443"
+      - "127.0.0.1:${FLASHSALE_REHEARSAL_PORT:-18443}:443"
     environment:
       FLASHSALE_DOMAIN: localhost
       FLASHSALE_TLS_DIRECTIVE: tls internal
   api:
     environment:
-      STOREFRONT_PUBLIC_ORIGIN: https://localhost:18443
+      STOREFRONT_PUBLIC_ORIGIN: https://localhost:${FLASHSALE_REHEARSAL_PORT:-18443}

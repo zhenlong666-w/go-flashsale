@@ -232,4 +232,15 @@
 
 **实际完成。** 加入 Compose CI 覆盖配置和 GitHub workflow：复用开发库初始化与探针，取消依赖端口映射，Go 容器挂载只读源码，两项真实连接参数始终注入；失败打印依赖日志，自动清理独立项目。workflow 只读取仓库，固定 checkout 版本提交，不持久化 checkout 凭据，不执行部署。
 
-**本机验收。** Docker 从新建 MySQL 卷跑完初始化，全量 Go 集成测试和 `go vet` 通过。两项数据依赖无主机端口，执行结束未留下 CI Docker 容器、网络或卷，开发和 HTTPS 演练容器仍健康。本机以 ECR Public 的同版 Go 镜像和缓存代理替代默认下载途径；远端运行结果另行核查。提交：`ci: run Go integration tests with MySQL and Redis`。
+**本机验收。** Docker 从新建 MySQL 卷跑完初始化，全量 Go 集成测试和 `go vet` 通过。两项数据依赖无主机端口，执行结束未留下 CI Docker 容器、网络或卷，开发和 HTTPS 演练容器仍健康。本机以 ECR Public 的同版 Go 镜像和缓存代理替代默认下载途径；GitHub Actions [首次运行](https://github.com/zhenlong666-w/go-flashsale/actions/runs/50065731047) 同样通过。提交：`ci: run Go integration tests with MySQL and Redis`。
+
+
+## 28. 用可销毁的 HTTPS 演练验收可部署商城
+
+**动手前审查。** 集成 CI 只覆盖 Go、MySQL、Redis；不会构建发布镜像，也看不到 Caddy、Secure Cookie 或完整的游客/商户/购物车链路。仓库已有验证证书的 HTTPS 冒烟脚本，但默认依赖手工启动的长期本机演练栈，不能让自动化直接写进给人演示的库存。
+
+**准备怎么做与验收。** 复用部署和演练 Compose，以及现成业务冒烟。新增单次命令，随机生成临时凭据和项目名，在独立代理子网和另一回环端口启动，从临时 Caddy 导出 CA 后校验证书，不改系统信任。自动走访客秒杀、商户隔离/上架、普通商品下单到收货，失败打印日志，正常或失败均清理这个项目。先在保留现有 18443 演示的情况下本机跑通，再将命令接入 GitHub Actions 并检查结果。
+
+**实际完成。** `node deploy/verify-https.mjs` 构建真实发布镜像，启动一次性的 Go、MySQL、Redis、Caddy；只绑定 `127.0.0.1:18444`，临时 CA 只交给测试客户端。部署配置保持原样，演练覆盖允许改变本机端口，默认仍是 18443。GitHub Actions 增设独立部署验收 job；不把服务发布到公网。
+
+**本机验收。** 首次启动发现长期演练已占 `172.30.232.0/28`，改用不同的子网；Windows 实测临时 env 文件路径在清理时不可靠，改为禁用默认 env 文件加载并以进程环境提供临时凭据。最终从空卷跑通证书校验、访客隔离和幂等秒杀、商户上架与订单隔离、两 SKU 购物车下单、自动发货及幂等签收。成功退出，无临时容器、网络、卷或镜像标签残留，18443 原演示仍返回 200。提交：`ci: verify a disposable HTTPS storefront deployment`。
