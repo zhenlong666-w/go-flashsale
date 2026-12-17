@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"flashsale/internal/order"
@@ -14,6 +15,7 @@ func (r *MySQL) Products(ctx context.Context) ([]order.Product, error) {
 func (r *MySQL) products(ctx context.Context, owner *uint64) ([]order.Product, error) {
 	var rows []struct {
 		order.Product
+		MerchantID *uint64
 		CampaignID *uint64
 		StartsAt   time.Time
 		EndsAt     time.Time
@@ -37,9 +39,22 @@ func (r *MySQL) products(ctx context.Context, owner *uint64) ([]order.Product, e
 		if row.CampaignID != nil {
 			row.Product.Campaign = &order.Campaign{ID: *row.CampaignID, SKUID: row.SKUID, StartsAt: row.StartsAt, EndsAt: row.EndsAt}
 		}
+		if row.MerchantID != nil {
+			row.StoreKey = storefrontStoreKey(*row.MerchantID)
+		} else {
+			row.StoreKey = storefrontStoreKey(0)
+		}
 		products = append(products, row.Product)
 	}
 	return products, nil
+}
+
+// This public catalog key is a display identifier, never an authorization credential.
+func storefrontStoreKey(owner uint64) string {
+	if owner == 0 {
+		return "platform"
+	}
+	return "store-" + strconv.FormatUint(owner, 10)
 }
 
 func (r *MySQL) RecentOrders(ctx context.Context, buyerID uint64, limit int) ([]order.Reservation, error) {

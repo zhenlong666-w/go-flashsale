@@ -40,6 +40,7 @@ func (r *MySQL) PublishMerchantProduct(ctx context.Context, owner uint64, produc
 			return err
 		}
 		product.StoreName = account.StoreName
+		product.StoreKey = storefrontStoreKey(owner)
 		if !product.CampaignOnly {
 			return nil
 		}

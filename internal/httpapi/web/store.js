@@ -1,3 +1,5 @@
+import { buildCartGroups } from './cart.mjs';
+
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -559,20 +561,15 @@ function renderCart() {
   if (ui.rendering.cart === signature) return;
   ui.rendering.cart = signature;
   const focused = document.activeElement?.dataset.cartControl;
-  let total = 0;
-  let allowed = ui.productsLoaded && cart.lines.length > 0;
-  const rows = cart.lines.map((line, i) => {
-    const p = products[i];
-    const quote = cart.attempt?.body.items.find((item) => item.sku_id === line.sku_id)?.expected_price_cents;
-    const cents = quote ?? p?.price_cents;
+  const { groups, total, available } = buildCartGroups(cart.lines, products, cart.attempt?.body.items);
+  const allowed = ui.productsLoaded && available;
+  function cartRow({ line, product: p, cents }) {
     const row = element('article', 'order-card');
     const details = element('div');
     const name = p?.name || line.sku_id;
-    details.append(element('h2', '', name));
+    details.append(element('h3', '', name));
     const state = p && !p.campaign_only ? `当前可购 ${p.available} 件` : ui.productsLoaded ? '当前不可购' : '正在读取商品…';
     details.append(element('p', 'small muted', `${cents ? price.format(cents / 100) + ' / 件 · ' : ''}${state}`));
-    if (cents) total += cents * line.quantity;
-    if (!p || p.campaign_only || p.available < line.quantity) allowed = false;
     const controls = element('div', 'order-actions cart-controls');
     const quantity = element('select');
     quantity.dataset.cartControl = `quantity:${line.sku_id}`;
@@ -590,10 +587,20 @@ function renderCart() {
     controls.append(quantity, remove);
     row.append(details, controls);
     return row;
+  }
+  const stores = groups.map(({ name, rows, subtotal, allPriced }) => {
+    const group = element('section', 'cart-store');
+    const heading = element('header', 'cart-store-heading');
+    const amount = allPriced ? price.format(subtotal / 100) : '—';
+    heading.append(element('h2', '', name), element('span', 'small muted', `店铺小计 ${amount}`));
+    const items = element('div', 'cart-store-rows');
+    items.append(...rows.map(cartRow));
+    group.append(heading, items);
+    return group;
   });
-  $('cart-list').replaceChildren(...(rows.length ? rows : [element('p', 'muted', '购物车是空的，去商城看看普通商品吧。')]));
+  $('cart-list').replaceChildren(...(stores.length ? stores : [element('p', 'muted', '购物车是空的，去商城看看普通商品吧。')]));
   if (focused) [...$('cart-list').querySelectorAll('[data-cart-control]')].find((el) => el.dataset.cartControl === focused)?.focus({ preventScroll: true });
-  $('cart-total').textContent = cart.lines.length ? price.format(total / 100) : '—';
+  $('cart-total').textContent = groups.length && groups.every((group) => group.allPriced) ? price.format(total / 100) : '—';
   $('checkout-submit').textContent = ui.busy ? '提交中…' : cart.attempt ? '重试上次结算' : '提交模拟订单';
   $('checkout-submit').disabled = ui.busy || (!cart.attempt && !allowed);
   if (cart.attempt && !ui.busy && !$('cart-info').textContent) $('cart-info').textContent = '上一次提交结果未确认，请用原请求重试。';

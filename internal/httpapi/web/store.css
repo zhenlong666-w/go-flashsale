@@ -223,6 +223,11 @@ dialog::backdrop { background: #20130faa; }
 
 .cart-summary { display: flex; align-items: center; justify-content: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 16px; }
 .cart-summary p { margin: 0; }
+.cart-store { border: 1px solid var(--line); border-radius: 13px; padding: 12px; background: var(--paper); min-width: 0; }
+.cart-store-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+.cart-store-heading h2 { font-size: 17px; overflow-wrap: anywhere; }
+.cart-store-rows { display: grid; gap: 6px; }
+.cart-store-rows h3 { font-size: 16px; overflow-wrap: anywhere; }
 .cart-controls select { padding: 8px; font: inherit; }
 #checkout-history { margin-bottom: 24px; }
 .checkout-toolbar { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; margin: 8px 0 12px; }

@@ -56,8 +56,11 @@ function secureCookie(res, name) {
 }
 
 const html = (await expect(200, '/')).body;
-assert.match(html, /\/assets\/store\.js/);
-assert.match((await expect(200, '/assets/store.js')).headers['content-type'], /javascript/);
+assert.match(html, /src="\/assets\/store\.js" type="module"/);
+const shell = await expect(200, '/assets/store.js');
+assert.match(shell.headers['content-type'], /javascript/);
+assert.match(shell.body, /import \{ buildCartGroups \} from '\.\/cart\.mjs'/);
+assert.match((await expect(200, '/assets/cart.mjs')).headers['content-type'], /javascript/);
 await expect(404, '/readyz');
 await expect(404, '/healthz');
 await expect(401, '/orders');
@@ -253,6 +256,7 @@ async function merchantSmoke() {
   await expect(400, '/merchant/products', options(aCookie, { method: 'POST', json: { ...body, merchant_id: 123 } }));
   const product = JSON.parse((await expect(201, '/merchant/products', options(aCookie, { method: 'POST', json: body }))).body);
   assert.equal(product.store_name, '验收店铺 A');
+  assert.match(product.store_key, /^store-\d+$/);
   assert.equal(product.campaign_only, true);
   const shelf = JSON.parse((await expect(200, '/products')).body);
   assert.ok(shelf.some((p) => p.sku_id === product.sku_id && p.name === body.name && p.store_name === product.store_name));
@@ -290,8 +294,14 @@ async function merchantSmoke() {
     { sku_id: other.sku_id, quantity: 1, expected_price_cents: 850 },
     { sku_id: 'SHOP-DESKMAT', quantity: 1, expected_price_cents: 3900 },
   ] } };
-  const catalogRow = async () => JSON.parse((await expect(200, '/products')).body).find((p) => p.sku_id === regular.sku_id);
-  const listed = await catalogRow();
+  const catalog = async () => JSON.parse((await expect(200, '/products')).body);
+  const allProducts = await catalog();
+  const listed = allProducts.find((p) => p.sku_id === regular.sku_id);
+  assert.equal(listed.store_key, product.store_key);
+  assert.equal(listed.store_key, regular.store_key);
+  assert.notEqual(listed.store_key, other.store_key);
+  assert.equal(allProducts.find((p) => p.sku_id === other.sku_id).store_key, other.store_key);
+  assert.equal(allProducts.find((p) => p.sku_id === 'SHOP-DESKMAT').store_key, 'platform');
   assert.equal(listed.store_name, '验收店铺 A');
   assert.equal(listed.available, 3);
   assert.equal(listed.campaign_only, false);
@@ -312,7 +322,7 @@ async function merchantSmoke() {
     await expect(403, `/checkout/orders/${receipt.id}/receive`, options(cookie, { method: 'POST' }));
   }
   assert.deepEqual(await shopOrders(cCookie), []);
-  const left = await catalogRow();
+  const left = (await catalog()).find((p) => p.sku_id === regular.sku_id);
   assert.equal(left.available, 1);
   assert.equal(left.sold, 2);
   console.log('HTTPS merchant verified: flash sale, store isolation, regular listing without a campaign, mixed-cart checkout, and isolated shop order slices.');

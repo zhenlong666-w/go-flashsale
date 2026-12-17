@@ -7,7 +7,7 @@
   <title>闪购集 · 秒杀商城</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/assets/store.css">
-  <script src="/assets/store.js" defer></script>
+  <script src="/assets/store.js" type="module"></script>
 </head>
 <body>
   <div class="utility"><div class="wrap">闪购集 · 独立商城演示 <span>模拟交易，不产生费用</span></div></div>
@@ -61,7 +61,7 @@
     </section>
     <section id="cart" aria-labelledby="cart-title" hidden>
       <div class="section-head"><div><span class="eyebrow">SHOPPING CART</span><h1 id="cart-title">购物车</h1></div><a href="#catalog">继续购物 →</a></div>
-      <p class="muted">购物车仅用于普通商品，不预留库存。提交时由服务端核对价格和库存，不产生费用。</p>
+      <p class="muted">可将不同店铺的普通商品一起结算。购物车不预留库存，提交时统一验价、验库存，不产生费用。</p>
       <div id="cart-list" class="orders"></div>
       <div class="cart-summary"><p>预计合计 <strong class="price" id="cart-total">—</strong></p><button type="button" class="primary" id="checkout-submit" disabled>提交模拟订单</button></div>
       <p id="cart-info" class="feedback" role="status"></p>
