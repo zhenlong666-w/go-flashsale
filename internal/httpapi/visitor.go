@@ -117,6 +117,10 @@ func (v *VisitorSessions) bootstrap(c *gin.Context) {
 	if !v.sameOrigin(c) {
 		return
 	}
+	v.bootstrapVisitor(c, false)
+}
+
+func (v *VisitorSessions) bootstrapVisitor(c *gin.Context, accountsEnabled bool) {
 	now := time.Now()
 	buyer := v.current(c.Request, now)
 	if buyer == 0 {
@@ -132,8 +136,12 @@ func (v *VisitorSessions) bootstrap(c *gin.Context) {
 			Secure: v.secure, SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(visitorLifetime.Seconds()),
 		})
 	}
-	// Used only to namespace browser retry keys; the buyer ID alone is not a credential.
-	c.JSON(http.StatusOK, gin.H{"mode": "visitor", "scope": strconv.FormatUint(buyer, 16)})
+	// Namespaces browser retries and lets a stale tab detect an identity switch; never a credential.
+	info := gin.H{"mode": "visitor", "scope": strconv.FormatUint(buyer, 16)}
+	if accountsEnabled {
+		info["accounts_enabled"] = true
+	}
+	c.JSON(http.StatusOK, info)
 }
 
 func (v *VisitorSessions) require(write bool) gin.HandlerFunc {
@@ -146,6 +154,9 @@ func (v *VisitorSessions) require(write bool) gin.HandlerFunc {
 			buyer := v.current(c.Request, time.Now())
 			if buyer == 0 {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "visitor_session_required"})
+				return
+			}
+			if !matchesStorefrontScope(c, buyer) {
 				return
 			}
 			c.Set(visitorBuyerKey, buyer)

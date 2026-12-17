@@ -122,12 +122,26 @@ dialog::backdrop { background: #20130faa; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .feedback:not(:empty) { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #f8eadf; }
 
+/* Account dialog and merchant center */
+.account-tools { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#account-label { max-width: 17ch; overflow: hidden; text-overflow: ellipsis; }
+.account-tools button, .auth-options button { min-height: 38px; padding: 5px 10px; }
+.auth-copy { padding: 22px; display: grid; gap: 12px; }
+.auth-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.auth-options [aria-pressed="true"] { background: var(--brand); color: white; }
+#auth-form, #store-field { display: grid; gap: 6px; }
+#auth-form label { margin-top: 5px; font-weight: 700; }
+#auth-form input { width: 100%; min-height: 42px; padding: 7px 10px; border: 1px solid #b69f94; border-radius: 9px; font: inherit; background: white; color: var(--ink); }
+#auth-submit { margin-top: 6px; }
+.merchant-card { max-width: 650px; display: grid; gap: 10px; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--white); overflow-wrap: anywhere; }
+
 @media (max-width: 810px) {
   .wrap { width: calc(100% - 32px); }
   .bar { gap: 12px; }
   .bar nav { gap: 14px; }
   .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 700px) { .bar { flex-wrap: wrap; } }
 @media (max-width: 600px) {
   .bar { flex-wrap: wrap; gap: 6px; padding: 10px 0; }
   .bar nav { order: 3; width: 100%; margin-inline: 0; padding: 4px 0; }

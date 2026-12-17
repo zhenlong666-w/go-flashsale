@@ -18,6 +18,7 @@ type Admission struct {
 }
 
 type Config struct {
+	Accounts      AccountConfig
 	Admission     Admission
 	Visitors      *VisitorSessions // nil selects trusted local mode
 	VisitorLimits VisitorLimits
@@ -40,7 +41,14 @@ func New(service *order.Service, config Config) *gin.Engine {
 		api.Use(limitVisitor(config.VisitorLimits.Address, addressRateKey, "visitor_address_limited"))
 		visitorWrite = limitVisitor(config.VisitorLimits.Write, visitorRateKey, "visitor_write_limited")
 	}
-	api.POST("/session", visitors.bootstrap)
+	if visitors != nil && config.Accounts.Service != nil {
+		auth := newAccountAPI(visitors, config.Accounts)
+		auth.register(api)
+		api.POST("/session", auth.bootstrap)
+		protectedRead, protectedWrite = auth.requireBuyer(false), auth.requireBuyer(true)
+	} else {
+		api.POST("/session", visitors.bootstrap)
+	}
 	registerStorefrontAPI(api, service, protectedRead)
 	admitOrder := orderAdmission(config.Admission.MaxInFlight)
 	limitOrder := limitOrderRate(config.Admission.RateLimiter, visitors != nil)

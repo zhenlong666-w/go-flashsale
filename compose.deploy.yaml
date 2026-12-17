@@ -33,6 +33,7 @@ services:
       HTTP_ADDR: 0.0.0.0:8080
       STOREFRONT_PUBLIC_ORIGIN: https://${FLASHSALE_DOMAIN:?set the storefront DNS hostname}
       STOREFRONT_AUTO_ROUNDS: "1"
+      STOREFRONT_ACCOUNTS: "1"
       FLASHSALE_SESSION_KEY: ${FLASHSALE_SESSION_KEY:?generate 32 random bytes as 64 hex digits}
       FLASHSALE_TRUSTED_PROXY_IP: ${FLASHSALE_PROXY_IP:-172.30.231.2}
       MYSQL_DSN: flashsale:${FLASHSALE_DB_PASSWORD:?set a random hex MySQL user password}@tcp(mysql:3306)/flashsale?parseTime=true&timeout=3s

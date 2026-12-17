@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"flashsale/internal/accounts"
 	"flashsale/internal/expiry"
 	"flashsale/internal/httpapi"
 	"flashsale/internal/order"
@@ -67,6 +68,13 @@ func run() error {
 	if autoRounds == "1" && visitors == nil {
 		return errors.New("STOREFRONT_AUTO_ROUNDS requires visitor mode and an isolated database")
 	}
+	accountMode := os.Getenv("STOREFRONT_ACCOUNTS")
+	if accountMode != "" && accountMode != "0" && accountMode != "1" {
+		return errors.New("STOREFRONT_ACCOUNTS must be 0 or 1")
+	}
+	if accountMode == "1" && visitors == nil {
+		return errors.New("STOREFRONT_ACCOUNTS requires visitor mode and an isolated database")
+	}
 	if !strings.HasPrefix(origin, "https://") {
 		host, _, err := net.SplitHostPort(addr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -99,6 +107,16 @@ func run() error {
 	}
 	if visitors != nil && (rate == 0 || maxInFlight == 0) {
 		return errors.New("visitor mode requires positive ORDER_MAX_IN_FLIGHT and ORDER_RATE_LIMIT")
+	}
+	var accountStore *accounts.MySQL
+	if accountMode == "1" {
+		accountStore = accounts.NewMySQL(pool)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := accountStore.CheckSchema(ctx)
+		cancel()
+		if err != nil {
+			return errors.New("account schema not ready: apply 006_accounts.sql to the isolated demo database")
+		}
 	}
 	var trustedProxy []string
 	if value := os.Getenv("FLASHSALE_TRUSTED_PROXY_IP"); value != "" {
@@ -133,6 +151,13 @@ func run() error {
 		defer client.Close()
 		config.Admission.RateLimiter = ratelimit.NewRedis(client, "flashsale:order-rate:v1", rate, time.Second)
 		if visitors != nil {
+			if accountStore != nil {
+				config.Accounts = httpapi.AccountConfig{
+					Service: accounts.New(accountStore),
+					Address: ratelimit.NewKeyedRedis(client, "flashsale:auth:address:v1:", 16, time.Minute),
+					Login:   ratelimit.NewKeyedRedis(client, "flashsale:auth:login:v1:", 12, time.Minute),
+				}
+			}
 			config.VisitorLimits.Address = ratelimit.NewKeyedRedis(client, "flashsale:public:address:v1:", 120, 10*time.Second)
 			config.VisitorLimits.Write = ratelimit.NewKeyedRedis(client, "flashsale:public:write:v1:", 6, 10*time.Second)
 			config.Ready = func(ctx context.Context) error {
@@ -159,6 +184,9 @@ func run() error {
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workers.Go(func() { expiry.Run(workerCtx, repo, time.Second) })
+	if accountStore != nil {
+		workers.Go(func() { accountStore.Prune(workerCtx) })
+	}
 	if autoRounds == "1" {
 		workers.Go(func() { rounds.Run(workerCtx, repo) })
 	}

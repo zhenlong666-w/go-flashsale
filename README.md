@@ -56,7 +56,17 @@ Get-Content -Raw -Encoding utf8 db/init/005_storefront.sql | docker compose exec
 
 ## HTTPS 演练与部署
 
-`compose.deploy.yaml` 是独立的单机演示栈，不依赖开发用的 `compose.yaml`。浏览器 → Caddy（HTTPS）→ Go API → MySQL / Redis。只有 Caddy 发布主机端口；MySQL、Redis 和 API 不发布端口。Caddy 保留浏览器 `Origin`、覆盖客户端地址头；应用只信任代理在内部专网的固定 IP。MySQL 保留订单，Redis 仅保存临时计数。**HTTPS 演练并不代表已有公网地址。**
+`compose.deploy.yaml` 是独立的单机演示栈，不依赖开发用的 `compose.yaml`。浏览器 → Caddy（HTTPS）→ Go API → MySQL / Redis。只有 Caddy 发布主机端口；MySQL、Redis 和 API 不发布端口。Caddy 保留浏览器 `Origin`、覆盖客户端地址头；应用只信任代理在内部专网的固定 IP。MySQL 保留账号、会话和订单；Redis 仅保存临时限频计数。**HTTPS 演练并不代表已有公网地址。**
+
+### 两类账号与免注册入口
+
+部署版首页点击「登录 / 注册」，选择「注册用户」或「注册商户」，注册成功后登录。两类账号共用登录入口，用户名唯一且不区分大小写。请使用独立的演示密码，不要使用其他网站的密码。
+
+- **普通用户**：可抢购、模拟确认并在另一浏览器登录后查看自己的订单。
+- **商户**：注册时填写店铺名，登录默认进入「商户中心」查看自己的店铺。暂不开放商品上架、库存管理、创建活动或访问买家订单，商户账号不能抢购。
+- **访客**：仍可免注册抢购，访客订单不合并到账号。退出登录会撤销当前会话，不影响另一浏览器中独立登录的会话。
+
+Docker 部署版默认开启账号（`STOREFRONT_ACCOUNTS=1`）；普通 HTTP 开发版保留买家切换，不提供账号注册。密码使用随机盐和 Argon2id；账号使用 7 天有效的独立会话 Cookie，HTTPS 下为 `Secure`、`HttpOnly`，MySQL 只存令牌摘要。注册/登录由 Redis 按来源限频，登录也按用户名限频。这是演示账号，不收手机号、邮箱或实名资料，没有密码找回。
 
 ### 本机 HTTPS 演练（PowerShell 7）
 
@@ -76,20 +86,33 @@ if (-not (Test-Path .env.rehearsal)) {
     ) | Set-Content -Encoding utf8 .env.rehearsal
 }
 $rehearsal = @('compose', '--env-file', '.env.rehearsal', '-p', 'flashsale-rehearsal', '-f', 'compose.deploy.yaml', '-f', 'compose.rehearsal.yaml')
+# 从旧版本升级已有演练卷时：备份后，先完成下方「已有 MySQL 卷升级」再启动。
 docker @rehearsal up -d --build --wait
 docker @rehearsal cp edge:/data/caddy/pki/authorities/local/root.crt .rehearsal-ca.pem
 node deploy/smoke-rehearsal.mjs
+node deploy/smoke-rehearsal.mjs --accounts
 ```
 
-演练地址是 `https://localhost:18443`，只绑定回环。脚本使用导出的本地 CA 验证证书和主机名，不修改系统信任。脚本会创建两笔模拟确认订单；追加 `--sellout` 会买完一个 SKU 的剩余库存并等待下一场补货（最多约三分钟）。只在无人操作的独立演练环境运行它。需要手动点页面但不想导入演练 CA 时，继续用上文的 HTTP 开发版。`docker @rehearsal down` 停止并移除演练容器和网络，保留卷。
+演练地址是 `https://localhost:18443`，只绑定回环。脚本使用导出的本地 CA 验证证书和主机名，不修改系统信任。脚本会创建两笔模拟确认订单；追加 `--sellout` 会买完一个 SKU 的剩余库存并等待下一场补货（最多约三分钟）。只在无人操作的独立演练环境运行它。使用 `--accounts` 会另外注册测试账号并生成两笔模拟订单；测试账号保留在演练库。手动体验注册使用 HTTPS 演练版（浏览器需信任演练 CA）；只想体验原有商城而不配置信任，可打开 HTTP 开发版。`docker @rehearsal down` 停止并移除演练容器和网络，保留卷。
 
 若本地无法直连镜像仓库或默认 Go 模块代理，可以在演练 env 文件中设置 `FLASHSALE_CADDY_IMAGE`、`FLASHSALE_GO_IMAGE`、`FLASHSALE_API_BASE_IMAGE` 和 `FLASHSALE_GO_PROXY`。选用可信的上游镜像源并核对摘要；不要关闭 Go 模块校验。MySQL 和 Redis 仍需事先可拉取或已在本机缓存。
+
+### 已有 MySQL 卷升级
+
+空卷会自动执行 `db/init`；旧卷不会。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
+
+```powershell
+docker @rehearsal up -d --wait mysql
+Get-Content -Raw -Encoding utf8 db/init/006_accounts.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+# 确认 SQL 成功后再启动新版 API。
+docker @rehearsal up -d --build --wait
+```
 
 ### 公网演示（Linux 单机）
 
 1. 使用专用 Linux 主机和小写 DNS 域名（如 `sale.example.com`，不含协议、端口、路径）；将 A 记录指向服务器，先用 IPv4 验收；只有在 IPv6 可达且实测 Caddy 能区分真实 IPv6 来源时，才追加 AAAA。TCP 80/443 应可从公网到达 Caddy，且未被其他服务占用。不要开放数据库或 Go API 端口，也不要直接把 CDN 放在前面再依赖当前 IP 限频策略。
 2. 拷贝 `.env.deploy.example` 到 `.env.deploy`，权限设为 `600`，填写域名。用 `openssl rand -hex 32` **分别**生成签名密钥、MySQL 账号口令和 root 口令；保存在部署机，不要发到聊天或提交。代理子网若与本机现有 Docker 网络冲突，成组修改子网、动态分配范围和固定代理 IP，固定地址必须在子网内但不在动态范围内。
-3. 用部署文件启动，不叠加演练覆盖。Caddy 为公网域名申请和续签证书并将 HTTP 跳转到 HTTPS。部署完必须从外部网络用正常证书信任打开商城，再验证两个独立浏览器身份抢购、确认和越权拒绝，并从不同网络验证限频按实际来源地址区分。
+3. 用部署文件启动，不叠加演练覆盖。Caddy 为公网域名申请和续签证书并将 HTTP 跳转到 HTTPS。部署完必须从外部网络用正常证书信任打开商城，再验证访客抢购、普通用户跨浏览器订单、商户角色隔离与越权拒绝，并从不同网络验证限频按实际来源地址区分。
 
 ```sh
 docker compose --env-file .env.deploy -f compose.deploy.yaml config --quiet
@@ -100,7 +123,7 @@ docker compose --env-file .env.deploy -f compose.deploy.yaml logs --tail=50 edge
 
 - `/healthz` 是 API 存活检查，`/readyz` 检查 MySQL 和 Redis；两者只能在容器内部访问，Caddy 不对外提供探针。容器内可以用 `wget -qO- http://127.0.0.1:8080/readyz` 检查依赖。
 - `db/init` SQL 仅在空 MySQL 卷执行。升级现有库先备份并验证可还原，再执行未应用迁移；修改 env 文件不会改已有 MySQL 用户口令。MySQL 卷、Caddy 数据卷和签名密钥应单独备份；不要对公网栈执行 `down -v`。Redis 在隔离的数据网内，计数重启会清空，不需要备份。
-- 这是 **公网作品集演示**，不是收款商城：匿名会话不会替代真实账号，不填个人信息、不付款、不配送。单机部署没有高可用；开放后应跟踪日志、容量和异常请求。不要把真实业务数据放进这套数据库。
+- 这是 **公网作品集演示**，不是收款商城：账号仅供演示，不填真实个人信息、不付款、不配送。单机部署没有高可用；开放后应跟踪日志、容量和异常请求。不要把真实业务数据放进这套数据库。
 
 ## 秒杀活动演示
 

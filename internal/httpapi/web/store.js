@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', productsLoaded: false, mode: null, scope: null };
+const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', productsLoaded: false, mode: null, scope: null, merchantRevision: 0 };
 const local = {
   get(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { value === null ? sessionStorage.removeItem(key) : sessionStorage.setItem(key, value); } catch { /* private mode */ } },
@@ -19,6 +19,16 @@ const errors = {
   visitor_write_limited: '操作太频繁，请稍后重试。',
   visitor_guard_unavailable: '演示服务暂时不可用，请稍后重试。',
   visitor_session_required: '访客会话已失效，请刷新页面后再试。',
+  invalid_account_details: '请检查用户名、密码和店铺名称是否符合要求。',
+  invalid_credentials: '用户名或密码不正确。',
+  username_unavailable: '该用户名已被使用，请换一个。',
+  account_session_required: '登录会话已失效，请重新登录。',
+  account_service_unavailable: '账号服务暂时不可用，请稍后重试。',
+  account_scope_changed: '浏览器身份已变更，请重新确认后再操作。',
+  auth_rate_limited: '登录或注册请求太频繁，请稍后重试。',
+  auth_busy: '账号服务繁忙，请稍后重试。',
+  buyer_role_required: '商户账号不能抢购或查看买家订单。',
+  merchant_role_required: '请使用商户账号访问商户中心。',
   origin_not_allowed: '当前地址不是配置的演示入口，请通过正式地址访问。',
   campaign_buyer_limit: '当前买家已经抢过这场活动，每场限购一件。',
   campaign_inactive: '当前活动不在可抢时间内。',
@@ -44,15 +54,17 @@ function paint(target, sku) {
   // SVG markup comes exclusively from the fixed illustrations above.
   target.innerHTML = `<svg viewBox="0 0 260 145" aria-hidden="true">${body}</svg>`;
 }
-async function api(path, { method = 'GET', body, key } = {}) {
+async function api(path, { method = 'GET', body, key, identity } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key) headers['Idempotency-Key'] = key;
+  if (identity) headers['X-Storefront-Scope'] = identity;
   const response = await fetch(path, { method, headers, cache: 'no-store', body: JSON.stringify(body) });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     throw Object.assign(new Error(errors[data?.error] || '请求未成功，请稍后重试。'), {
       status: response.ok ? 0 : response.status,
+      code: data?.error,
       retryAfter: Number(response.headers.get('Retry-After')) || 1,
     });
   }
@@ -60,9 +72,12 @@ async function api(path, { method = 'GET', body, key } = {}) {
 }
 function message(error) { return error.status ? error.message : '暂未收到服务器响应，请检查连接后重试。'; }
 const buyer = () => Number($('buyer').value);
-const visitor = () => ui.mode === 'visitor';
-const scope = () => visitor() ? `visitor:${ui.scope}` : String(buyer());
-const onOrders = () => location.hash === '#orders';
+const isLocal = () => ui.mode === 'local';
+const merchant = () => ui.mode === 'merchant';
+const scope = () => isLocal() ? String(buyer()) : `${ui.mode}:${ui.scope}`;
+const identity = () => ui.accountsEnabled ? ui.scope : undefined;
+const onOrders = () => location.hash === '#orders' && !merchant();
+const onMerchant = () => location.hash === '#merchant';
 const selected = () => ui.products.find((p) => p.sku_id === ui.selected);
 const keySlot = (campaign) => `flashsale:retry:${scope()}:${campaign.id}`;
 const loadKey = (slot) => keys.get(slot) || local.get(slot);
@@ -112,7 +127,7 @@ function stockBreakdown(p) {
 }
 function renderProducts() {
   const phases = ui.products.map((p) => phase(p.campaign));
-  const signature = JSON.stringify([ui.products, phases, ui.filter, ui.productsLoaded]);
+  const signature = JSON.stringify([ui.products, phases, ui.filter, ui.productsLoaded, merchant()]);
   if (ui.rendering.products === signature) return;
   ui.rendering.products = signature;
   const counts = { all: ui.products.length, live: 0, future: 0 };
@@ -157,7 +172,7 @@ function renderProducts() {
     const amount = element('div');
     amount.append(element('span', 'small muted', '展示价'), element('p', 'price', price.format(p.price_cents / 100)));
     group.append(amount, clock);
-    const ready = stage === 'live' && p.available > 0;
+    const ready = !merchant() && stage === 'live' && p.available > 0;
     const see = element('button', ready ? 'primary card-action' : 'secondary card-action', ready ? '去抢购 →' : '查看秒杀详情 →');
     see.dataset.sku = p.sku_id;
     see.setAttribute('aria-label', `查看${p.name}秒杀详情`);
@@ -199,9 +214,9 @@ function tick() {
   const retry = p.campaign && loadKey(keySlot(p.campaign));
   const purchase = $('purchase');
   const closed = stage === 'none' || stage === 'ended';
-  const unavailable = stage === 'future' || (closed && visitor()) || (stage === 'live' && p.available === 0);
-  purchase.textContent = ui.busy ? '处理中…' : retry ? '重试上次抢购' : stage === 'live' ? (p.available === 0 ? '本场售罄' : '立即抢购') : stage === 'future' ? '等待开抢' : visitor() ? '等待新场次' : '开启演示场次';
-  purchase.disabled = !ui.mode || ui.busy || Date.now() < ui.retryAt || (!retry && unavailable);
+  const unavailable = stage === 'future' || (closed && !isLocal()) || (stage === 'live' && p.available === 0);
+  purchase.textContent = merchant() ? '商户不可抢购' : ui.busy ? '处理中…' : retry ? '重试上次抢购' : stage === 'live' ? (p.available === 0 ? '本场售罄' : '立即抢购') : stage === 'future' ? '等待开抢' : isLocal() ? '开启演示场次' : '等待新场次';
+  purchase.disabled = !ui.mode || merchant() || ui.busy || Date.now() < ui.retryAt || (!retry && unavailable);
 }
 function renderDetail() {
   const p = selected();
@@ -236,7 +251,7 @@ function renderOrders() {
     const card = element('article', 'order-card');
     const details = element('div');
     const items = o.items.map((i) => `${ui.products.find((p) => p.sku_id === i.sku_id)?.name || i.sku_id} × ${i.quantity}`);
-    details.append(element('p', 'small muted', `订单 #${o.id}${visitor() ? '' : ` · 演示买家 ${o.buyer_id}`}`), element('h2', '', items.join('、')));
+    details.append(element('p', 'small muted', `订单 #${o.id}${isLocal() ? ` · 演示买家 ${o.buyer_id}` : ''}`), element('h2', '', items.join('、')));
     if (o.status === 'PENDING') details.append(element('p', 'small muted', `确认期限 ${date.format(new Date(o.expires_at))}`));
     const actions = element('div', 'order-actions');
     actions.append(element('span', 'tag', statusNames[o.status] || o.status));
@@ -257,11 +272,11 @@ async function refresh(kind) {
   ui.revisions[kind] = revision;
   const activeScope = scope();
   const isOrders = kind === 'orders';
-  if (isOrders && !ui.mode) return;
+  if (isOrders && (!ui.mode || merchant())) return;
   const indicator = isOrders ? $('order-info') : $('shop-info');
   const current = () => ui.revisions[kind] === revision && (!isOrders || activeScope === scope());
   try {
-    const { data } = await api(isOrders ? (visitor() ? '/orders' : `/orders?buyer_id=${buyer()}`) : '/products');
+    const { data } = await (isOrders ? api(isLocal() ? `/orders?buyer_id=${buyer()}` : '/orders', { identity: identity() }) : api('/products'));
     if (!current()) return;
     ui[kind] = data;
     if (!isOrders) {
@@ -270,15 +285,19 @@ async function refresh(kind) {
       renderProducts(); renderDetail(); renderOrders();
     } else {
       renderOrders();
-      if (!ui.orderNotice) indicator.textContent = data.length ? '' : (visitor() ? '你还没有订单。' : '当前买家还没有订单。');
+      if (!ui.orderNotice) indicator.textContent = data.length ? '' : (isLocal() ? '当前买家还没有订单。' : '你还没有订单。');
     }
   } catch (err) {
-    if (current()) indicator.textContent = '读取失败，稍后将自动重试。 ' + message(err);
+    if (!current()) return;
+    if (isOrders && sessionChanged(err)) return;
+    indicator.textContent = '读取失败，稍后将自动重试。 ' + message(err);
   }
 }
 function busy(value) {
   ui.busy = value;
   $('buyer').disabled = value;
+  $('auth-open').disabled = value;
+  $('auth-logout').disabled = value;
   tick(); renderOrders();
 }
 async function purchase() {
@@ -291,7 +310,7 @@ async function purchase() {
   busy(true);
   try {
     if (stage !== 'live' && !retry) {
-      if (visitor()) return;
+      if (!isLocal()) return;
       const now = Date.now();
       await api('/campaigns', { method: 'POST', body: { sku_id: p.sku_id, starts_at: new Date(now - 30000), ends_at: new Date(now + 600000) } });
       feedback.textContent = '演示场次已开启。接下来可以抢购。';
@@ -299,50 +318,78 @@ async function purchase() {
       const key = retry || crypto.randomUUID();
       saveKey(slot, key);
       try {
-        const { data, status } = await api(`/campaigns/${p.campaign.id}/orders`, { method: 'POST', body: visitor() ? undefined : { buyer_id: buyer() }, key });
+        const { data, status } = await api(`/campaigns/${p.campaign.id}/orders`, { method: 'POST', body: isLocal() ? { buyer_id: buyer() } : undefined, key, identity: identity() });
         saveKey(slot, null);
         feedback.textContent = status === 201 ? `抢购成功！订单 #${data.id} 已预占，请在确认期限内完成模拟成交。` : `已找回订单 #${data.id}（${statusNames[data.status]}），没有重复扣库存。`;
         $('open-orders').hidden = false;
       } catch (err) {
-        if (err.status >= 400 && err.status < 500 && ![401, 429].includes(err.status)) saveKey(slot, null);
+        if (err.status >= 400 && err.status < 500 && ![401, 429].includes(err.status) && err.code !== 'account_scope_changed') saveKey(slot, null);
         if (err.status === 429) ui.retryAt = Date.now() + err.retryAfter * 1000;
         throw err;
       }
     }
   } catch (err) {
-    feedback.textContent = message(err);
+    if (!sessionChanged(err)) feedback.textContent = message(err);
   } finally {
     await refresh('products');
     busy(false);
   }
 }
 async function confirm(id) {
-  if (ui.busy) return;
+  if (!ui.mode || ui.busy || merchant()) return;
   busy(true);
   try {
-    await api(`/orders/${id}/confirm`, { method: 'POST' });
+    await api(`/orders/${id}/confirm`, { method: 'POST', identity: identity() });
     ui.orderNotice = `订单 #${id} 已模拟成交，没有发生扣款。`;
   } catch (err) {
-    ui.orderNotice = message(err);
+    if (!sessionChanged(err)) ui.orderNotice = message(err);
   } finally {
     $('order-info').textContent = ui.orderNotice;
     await Promise.all([refresh('products'), refresh('orders')]);
     busy(false);
   }
 }
+async function renderMerchant() {
+  const revision = ++ui.merchantRevision;
+  $('merchant-profile').hidden = true;
+  $('merchant-store').textContent = '';
+  $('merchant-name').textContent = '';
+  const info = $('merchant-info');
+  if (!merchant()) {
+    info.textContent = !ui.mode ? '' : '请登录商户账号查看店铺资料。';
+    return;
+  }
+  info.textContent = '正在读取店铺资料…';
+  try {
+    const { data } = await api('/merchant/profile', { identity: identity() });
+    if (revision !== ui.merchantRevision || !onMerchant()) return;
+    $('merchant-store').textContent = data.store_name;
+    $('merchant-name').textContent = `商户账号：${data.username}`;
+    $('merchant-profile').hidden = false;
+    info.textContent = '';
+  } catch (err) {
+    if (revision === ui.merchantRevision && onMerchant() && !sessionChanged(err)) info.textContent = message(err);
+  }
+}
 function route() {
-  $('shop').hidden = onOrders(); $('orders').hidden = !onOrders();
-  for (const [id, active] of [['nav-shop', !onOrders()], ['nav-orders', onOrders()]]) {
+  if ((merchant() && location.hash === '#orders') || (ui.mode && !ui.accountsEnabled && onMerchant())) {
+    history.replaceState(null, '', merchant() ? '#merchant' : '#shop');
+  }
+  $('shop').hidden = onOrders() || onMerchant();
+  $('orders').hidden = !onOrders();
+  $('merchant').hidden = !onMerchant();
+  for (const [id, active] of [['nav-shop', !$('shop').hidden], ['nav-orders', onOrders()], ['nav-merchant', onMerchant() && merchant()]]) {
     if (active) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   if (onOrders()) { refresh('orders'); window.scrollTo(0, 0); }
+  if (onMerchant()) { renderMerchant(); window.scrollTo(0, 0); }
   if (location.hash === '#catalog') $('catalog').scrollIntoView();
 }
 const restored = local.get('flashsale:buyer');
 if (['1001', '1002', '1003'].includes(restored)) $('buyer').value = restored;
 $('buyer').addEventListener('change', () => {
   local.set('flashsale:buyer', $('buyer').value);
-  ui.orders = []; ui.orderNotice = ''; renderOrders();
+  clearOrders();
   $('order-info').textContent = '正在读取订单…';
   if (onOrders()) refresh('orders');
 });
@@ -353,25 +400,153 @@ $('feature-open').addEventListener('click', (event) => openProduct(event.current
 $('purchase').addEventListener('click', purchase);
 $('open-orders').addEventListener('click', () => { $('detail').close(); location.hash = 'orders'; });
 window.addEventListener('hashchange', route);
-async function initializeSession() {
+function clearOrders() {
+  ui.revisions.orders = (ui.revisions.orders || 0) + 1;
+  ui.orders = [];
+  ui.orderNotice = '';
+  $('order-info').textContent = '';
+  renderOrders();
+}
+function updateAccount() {
+  const signedIn = Boolean(ui.account);
+  $('demo-mode').textContent = isLocal() ? '本地演示' : '商城演示';
+  $('local-account').hidden = !isLocal();
+  $('store-account').hidden = !ui.mode || isLocal();
+  $('account-label').textContent = signedIn ? `${merchant() ? '商户' : '买家'} · ${ui.account.username}` : '访客身份';
+  $('auth-open').hidden = !ui.accountsEnabled || signedIn;
+  $('auth-logout').hidden = !signedIn;
+  $('nav-orders').hidden = merchant();
+  $('hero-orders').hidden = merchant();
+  $('nav-merchant').hidden = !merchant();
+}
+function accountNotice(text) {
+  $('account-notice').textContent = text;
+  $('account-notice').hidden = !text;
+}
+function sessionChanged(err) {
+  if (!ui.accountsEnabled || !['account_scope_changed', 'account_session_required', 'visitor_session_required'].includes(err.code)) return false;
+  accountNotice(message(err));
+  initializeSession();
+  return true;
+}
+async function initializeSession({ landing = false } = {}) {
+  if (ui.initializing) return;
+  ui.initializing = true;
+  ui.mode = null; ui.scope = null; ui.account = null;
+  ui.merchantRevision++;
+  $('merchant-profile').hidden = true;
+  $('merchant-info').textContent = '';
+  if ($('detail').open) $('detail').close();
+  clearOrders(); updateAccount();
   $('session-retry').hidden = true;
-  $('session-notice').textContent = '正在初始化演示身份…';
+  $('session-notice').hidden = false;
+  $('session-notice').textContent = '正在初始化商城身份…';
   try {
     const { data } = await api('/session', { method: 'POST' });
-    if (!(data.mode === 'local' || (data.mode === 'visitor' && data.scope))) throw new Error('invalid session response');
+    if (!(data.mode === 'local' || (data.mode === 'visitor' && data.scope) ||
+      (['user', 'merchant'].includes(data.mode) && data.scope && data.account?.role === data.mode))) throw new Error('invalid session response');
     ui.mode = data.mode;
     ui.scope = data.scope;
-    $('demo-mode').textContent = visitor() ? '访客演示' : '本地演示';
-    $('local-account').hidden = visitor();
-    $('visitor-account').hidden = !visitor();
+    ui.account = data.account;
+    ui.accountsEnabled = data.accounts_enabled === true;
+    updateAccount();
+    renderProducts();
     $('session-notice').hidden = true;
+    if (landing) history.replaceState(null, '', merchant() ? '#merchant' : '#shop');
     route();
   } catch (err) {
     $('session-notice').textContent = message(err);
     $('session-retry').hidden = false;
+  } finally {
+    ui.initializing = false;
   }
 }
-$('session-retry').addEventListener('click', initializeSession);
+const authModes = { login: '登录', user: '注册用户', merchant: '注册商户' };
+let authMode = 'login';
+let authBusy = false;
+function setAuth(mode) {
+  authMode = mode;
+  for (const option of document.querySelectorAll('[data-auth]')) option.setAttribute('aria-pressed', String(option.dataset.auth === mode));
+  $('auth-title').textContent = authModes[mode];
+  $('auth-submit').textContent = authModes[mode];
+  $('auth-password').value = '';
+  $('auth-password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  $('auth-password').setCustomValidity('');
+  $('store-field').hidden = mode !== 'merchant';
+  $('auth-store').disabled = mode !== 'merchant';
+  $('auth-store').required = mode === 'merchant';
+  $('auth-store').setCustomValidity('');
+  $('auth-feedback').textContent = '';
+}
+function lockAuth(value) {
+  authBusy = value;
+  for (const button of document.querySelectorAll('[data-auth], #auth-submit, #auth-close')) button.disabled = value;
+}
+$('auth-open').addEventListener('click', () => {
+  accountNotice('');
+  $('auth-form').reset();
+  setAuth('login');
+  $('auth-dialog').showModal();
+  $('auth-username').focus();
+});
+for (const option of document.querySelectorAll('[data-auth]')) option.addEventListener('click', () => setAuth(option.dataset.auth));
+for (const id of ['auth-password', 'auth-store']) $(id).addEventListener('input', () => $(id).setCustomValidity(''));
+$('auth-dialog').addEventListener('cancel', (event) => { if (authBusy) event.preventDefault(); });
+$('auth-dialog').addEventListener('close', () => { $('auth-password').value = ''; });
+$('auth-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (authBusy || ui.busy) return;
+  const password = $('auth-password').value;
+  const storeName = $('auth-store').value.trim();
+  const passwordLength = [...password].length;
+  if (passwordLength < 15 || passwordLength > 128 || !password.trim()) {
+    $('auth-password').setCustomValidity('请输入 15–128 个字符且不全为空白的密码。');
+    $('auth-password').reportValidity();
+    return;
+  }
+  if (authMode === 'merchant' && ([...storeName].length < 2 || [...storeName].length > 40)) {
+    $('auth-store').setCustomValidity('请输入 2–40 个字符的店铺名称。');
+    $('auth-store').reportValidity();
+    return;
+  }
+  const username = $('auth-username').value;
+  const body = { username, password };
+  if (authMode === 'merchant') body.store_name = storeName;
+  lockAuth(true);
+  $('auth-feedback').textContent = '正在提交…';
+  try {
+    if (authMode !== 'login') {
+      await api(`/auth/register/${authMode}`, { method: 'POST', body });
+      setAuth('login');
+      $('auth-feedback').textContent = '注册成功，请输入密码登录。';
+      $('auth-password').focus();
+    } else {
+      await api('/auth/login', { method: 'POST', body });
+      $('auth-dialog').close();
+      await initializeSession({ landing: true });
+      if (ui.account) accountNotice('登录成功。');
+    }
+  } catch (err) {
+    $('auth-feedback').textContent = message(err);
+  } finally {
+    lockAuth(false);
+  }
+});
+$('auth-logout').addEventListener('click', async () => {
+  if (ui.busy || !ui.account) return;
+  accountNotice('');
+  busy(true);
+  try {
+    await api('/auth/logout', { method: 'POST', identity: identity() });
+    await initializeSession({ landing: true });
+    if (ui.mode === 'visitor') accountNotice('已退出登录，当前为访客身份。');
+  } catch (err) {
+    if (!sessionChanged(err)) accountNotice(message(err));
+  } finally {
+    busy(false);
+  }
+});
+$('session-retry').addEventListener('click', () => initializeSession());
 route(); refresh('products'); initializeSession();
 setInterval(tick, 1000);
 setInterval(() => {

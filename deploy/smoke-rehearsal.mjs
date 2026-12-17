@@ -1,4 +1,4 @@
-// Run only against the isolated localhost rehearsal stack: this creates confirmed orders.
+// Run only against the isolated localhost rehearsal stack: creates demo accounts or orders.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -7,13 +7,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const origin = 'https://localhost:18443';
 const args = process.argv.slice(2);
-const ca = await readFile(args.find((arg) => arg !== '--sellout') ?? '.rehearsal-ca.pem');
+const ca = await readFile(args.find((arg) => !arg.startsWith('--')) ?? '.rehearsal-ca.pem');
 
-function request(path, { method = 'GET', cookie, key, site = origin } = {}) {
+function request(path, { method = 'GET', cookie, key, site = origin, json, scope } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { Origin: site };
     if (cookie) headers.Cookie = cookie;
     if (key) headers['Idempotency-Key'] = key;
+    if (scope) headers['X-Storefront-Scope'] = scope;
+    if (json !== undefined) headers['Content-Type'] = 'application/json';
     const req = https.request(origin + path, { method, headers, ca, family: 4 }, (res) => {
       res.setEncoding('utf8');
       let body = '';
@@ -23,7 +25,7 @@ function request(path, { method = 'GET', cookie, key, site = origin } = {}) {
     });
     req.on('error', reject);
     req.setTimeout(5000, () => req.destroy(new Error(`Timeout: ${method} ${path}`)));
-    req.end();
+    req.end(JSON.stringify(json));
   });
 }
 
@@ -36,8 +38,12 @@ async function expect(status, path, options) {
 async function newVisitor() {
   const res = await expect(200, '/session', { method: 'POST' });
   assert.equal(res.headers['cache-control'], 'no-store');
-  const [setCookie] = res.headers['set-cookie'] ?? [];
-  assert.ok(setCookie?.startsWith('__Host-flashsale_visitor='));
+  return secureCookie(res, '__Host-flashsale_visitor');
+}
+
+function secureCookie(res, name) {
+  const setCookie = res.headers['set-cookie']?.find((line) => line.startsWith(`${name}=`));
+  assert.ok(setCookie, `Missing ${name} cookie`);
   for (const attribute of [/; Secure\b/i, /; HttpOnly\b/i, /; Path=\//i, /; SameSite=Lax\b/i]) {
     assert.match(setCookie, attribute);
   }
@@ -45,86 +51,170 @@ async function newVisitor() {
   return setCookie.split(';', 1)[0];
 }
 
-assert.match((await expect(200, '/')).body, /\/assets\/store\.js/);
+const html = (await expect(200, '/')).body;
+assert.match(html, /\/assets\/store\.js/);
 assert.match((await expect(200, '/assets/store.js')).headers['content-type'], /javascript/);
 await expect(404, '/readyz');
 await expect(404, '/healthz');
 await expect(401, '/orders');
 await expect(404, '/campaigns', { method: 'POST' });
-const a = await newVisitor();
-const b = await newVisitor();
-assert.notEqual(a, b);
+if (args.includes('--accounts')) await accountsSmoke();
+else await orderSmoke();
 
-const deadline = Date.now() + 45_000;
-let product;
-while (!product && Date.now() < deadline) {
-  const list = JSON.parse((await expect(200, '/products')).body);
-  const now = Date.now();
-  product = list.find((p) => p.available >= 2 && p.campaign &&
-    Date.parse(p.campaign.starts_at) <= now && Date.parse(p.campaign.ends_at) > now + 10_000);
-  if (!product) await sleep(1000);
+async function liveProduct(quantity) {
+  const deadline = Date.now() + 45_000;
+  let product;
+  while (!product && Date.now() < deadline) {
+    const list = JSON.parse((await expect(200, '/products')).body);
+    const now = Date.now();
+    product = list.find((p) => p.available >= quantity && p.campaign &&
+      Date.parse(p.campaign.starts_at) <= now && Date.parse(p.campaign.ends_at) > now + 10_000);
+    if (!product) await sleep(1000);
+  }
+  assert.ok(product, 'No live campaign with enough stock; run against a fresh rehearsal stack.');
+  return product;
 }
-assert.ok(product, 'No live campaign with enough stock; run against a fresh rehearsal stack.');
-const reservePath = `/campaigns/${product.campaign.id}/orders`;
-const key = `rehearsal-${randomUUID()}`;
-await expect(403, reservePath, { method: 'POST', cookie: a, key, site: 'https://example.invalid' });
-const first = JSON.parse((await expect(201, reservePath, { method: 'POST', cookie: a, key })).body);
-const replay = JSON.parse((await expect(200, reservePath, { method: 'POST', cookie: a, key })).body);
-const second = JSON.parse((await expect(201, reservePath, { method: 'POST', cookie: b, key })).body);
-assert.equal(first.status, 'PENDING');
-assert.equal(second.status, 'PENDING');
-assert.equal(first.id, replay.id);
-assert.notEqual(first.id, second.id);
-await expect(404, `/orders/${first.id}`, { cookie: b });
-await expect(404, `/orders/${first.id}/confirm`, { method: 'POST', cookie: b });
-for (const [order, cookie, other] of [[first, a, second], [second, b, first]]) {
-  const confirm = JSON.parse((await expect(200, `/orders/${order.id}/confirm`, { method: 'POST', cookie })).body);
-  assert.equal(confirm.status, 'CONFIRMED');
-  const list = JSON.parse((await expect(200, '/orders', { cookie })).body);
-  assert.ok(list.some((o) => o.id === order.id && o.status === 'CONFIRMED'));
-  assert.ok(list.every((o) => o.id !== other.id));
-}
-const stock = JSON.parse((await expect(200, '/products')).body).find((p) => p.sku_id === product.sku_id);
-assert.equal(stock.available, product.available - 2);
-assert.equal(stock.reserved, product.reserved);
-assert.equal(stock.sold, product.sold + 2);
-console.log(`TLS, Secure cookies, separate visitors, idempotent reservations, order isolation, and real stock verified (orders ${first.id}, ${second.id}).`);
 
-if (args.includes('--sellout')) {
-  for (let i = 0; i < stock.available; i++) {
-    const cookie = await newVisitor();
-    const reservation = JSON.parse((await expect(201, reservePath, {
-      method: 'POST', cookie, key: `rehearsal-${randomUUID()}`,
-    })).body);
-    const confirm = JSON.parse((await expect(200, `/orders/${reservation.id}/confirm`, {
-      method: 'POST', cookie,
-    })).body);
+async function orderSmoke() {
+  const a = await newVisitor();
+  const b = await newVisitor();
+  assert.notEqual(a, b);
+  const product = await liveProduct(2);
+  const reservePath = `/campaigns/${product.campaign.id}/orders`;
+  const key = `rehearsal-${randomUUID()}`;
+  await expect(403, reservePath, { method: 'POST', cookie: a, key, site: 'https://example.invalid' });
+  const first = JSON.parse((await expect(201, reservePath, { method: 'POST', cookie: a, key })).body);
+  const replay = JSON.parse((await expect(200, reservePath, { method: 'POST', cookie: a, key })).body);
+  const second = JSON.parse((await expect(201, reservePath, { method: 'POST', cookie: b, key })).body);
+  assert.equal(first.status, 'PENDING');
+  assert.equal(second.status, 'PENDING');
+  assert.equal(first.id, replay.id);
+  assert.notEqual(first.id, second.id);
+  await expect(404, `/orders/${first.id}`, { cookie: b });
+  await expect(404, `/orders/${first.id}/confirm`, { method: 'POST', cookie: b });
+  for (const [order, cookie, other] of [[first, a, second], [second, b, first]]) {
+    const confirm = JSON.parse((await expect(200, `/orders/${order.id}/confirm`, { method: 'POST', cookie })).body);
     assert.equal(confirm.status, 'CONFIRMED');
+    const list = JSON.parse((await expect(200, '/orders', { cookie })).body);
+    assert.ok(list.some((o) => o.id === order.id && o.status === 'CONFIRMED'));
+    assert.ok(list.every((o) => o.id !== other.id));
   }
-  const rejected = await expect(409, reservePath, {
-    method: 'POST', cookie: await newVisitor(), key: `rehearsal-${randomUUID()}`,
-  });
-  assert.equal(JSON.parse(rejected.body).error, 'stock_unavailable');
-  const current = async () => JSON.parse((await expect(200, '/products')).body)
-    .find((p) => p.sku_id === product.sku_id);
-  const empty = await current();
-  assert.equal(empty.available, 0);
-  assert.equal(empty.campaign.id, product.campaign.id);
-  assert.equal(empty.sold, stock.sold + stock.available);
+  const stock = JSON.parse((await expect(200, '/products')).body).find((p) => p.sku_id === product.sku_id);
+  assert.equal(stock.available, product.available - 2);
+  assert.equal(stock.reserved, product.reserved);
+  assert.equal(stock.sold, product.sold + 2);
+  console.log(`TLS, Secure cookies, separate visitors, idempotent reservations, order isolation, and real stock verified (orders ${first.id}, ${second.id}).`);
 
-  const ends = Date.parse(empty.campaign.ends_at);
-  console.log(`${product.sku_id} sold out; waiting for the next round (up to three minutes).`);
-  let refilled;
-  while (Date.now() < ends + 20_000) {
-    const snapshot = await current();
-    if (snapshot.campaign?.id !== empty.campaign.id && snapshot.available > 0) {
-      refilled = snapshot;
-      break;
+  if (args.includes('--sellout')) {
+    for (let i = 0; i < stock.available; i++) {
+      const cookie = await newVisitor();
+      const reservation = JSON.parse((await expect(201, reservePath, {
+        method: 'POST', cookie, key: `rehearsal-${randomUUID()}`,
+      })).body);
+      const confirm = JSON.parse((await expect(200, `/orders/${reservation.id}/confirm`, {
+        method: 'POST', cookie,
+      })).body);
+      assert.equal(confirm.status, 'CONFIRMED');
     }
-    await sleep(2000);
+    const rejected = await expect(409, reservePath, {
+      method: 'POST', cookie: await newVisitor(), key: `rehearsal-${randomUUID()}`,
+    });
+    assert.equal(JSON.parse(rejected.body).error, 'stock_unavailable');
+    const current = async () => JSON.parse((await expect(200, '/products')).body)
+      .find((p) => p.sku_id === product.sku_id);
+    const empty = await current();
+    assert.equal(empty.available, 0);
+    assert.equal(empty.campaign.id, product.campaign.id);
+    assert.equal(empty.sold, stock.sold + stock.available);
+
+    const ends = Date.parse(empty.campaign.ends_at);
+    console.log(`${product.sku_id} sold out; waiting for the next round (up to three minutes).`);
+    let refilled;
+    while (Date.now() < ends + 20_000) {
+      const snapshot = await current();
+      if (snapshot.campaign?.id !== empty.campaign.id && snapshot.available > 0) {
+        refilled = snapshot;
+        break;
+      }
+      await sleep(2000);
+    }
+    assert.ok(refilled?.campaign && Date.parse(refilled.campaign.starts_at) > ends);
+    assert.equal(refilled.sold, empty.sold);
+    assert.equal(refilled.reserved, 0);
+    console.log(`New round ${refilled.campaign.id} replenished ${refilled.available} units without changing sales history.`);
   }
-  assert.ok(refilled?.campaign && Date.parse(refilled.campaign.starts_at) > ends);
-  assert.equal(refilled.sold, empty.sold);
-  assert.equal(refilled.reserved, 0);
-  console.log(`New round ${refilled.campaign.id} replenished ${refilled.available} units without changing sales history.`);
+}
+
+async function accountsSmoke() {
+  assert.match(html, /id="auth-dialog"/);
+  assert.match(html, /id="merchant-profile"/);
+  const password = randomUUID();
+  const user = { username: `buyer_${randomUUID().slice(0, 12).replace('-', '_')}`, password };
+  const shop = { username: `shop_${randomUUID().slice(0, 12).replace('-', '_')}`, password };
+  const other = { username: `buyer_${randomUUID().slice(0, 12).replace('-', '_')}`, password };
+  const storeName = '测试店铺 <商城>';
+  const guest = await newVisitor();
+  const session = async (cookie) => JSON.parse((await expect(200, '/session', { method: 'POST', cookie })).body);
+  const register = (status, role, json, site) => expect(status, `/auth/register/${role}`, { method: 'POST', json, site });
+  const login = (status, json, cookie) => expect(status, '/auth/login', { method: 'POST', json, cookie });
+  const accountCookie = (res) => secureCookie(res, '__Host-flashsale_account');
+  const error = (res, code) => assert.equal(JSON.parse(res.body).error, code);
+  const guestSession = await session(guest);
+  assert.equal(guestSession.mode, 'visitor');
+  assert.equal(guestSession.accounts_enabled, true);
+
+  error(await register(403, 'user', user, 'https://example.invalid'), 'origin_not_allowed');
+  error(await register(400, 'user', { ...user, role: 'merchant' }), 'invalid_account_details');
+  error(await register(400, 'merchant', shop), 'invalid_account_details');
+  error(await register(400, 'user', { ...user, password: 'short' }), 'invalid_account_details');
+  await register(201, 'user', { ...user, username: ` ${user.username.toUpperCase()} ` });
+  error(await register(409, 'merchant', { ...user, store_name: storeName }), 'username_unavailable');
+  await register(201, 'merchant', { ...shop, store_name: storeName });
+  await register(201, 'user', other);
+  error(await login(401, { ...user, password: randomUUID() }), 'invalid_credentials');
+  error(await login(401, { ...user, username: `missing_${user.username}` }), 'invalid_credentials');
+  const old = accountCookie(await login(200, user, guest));
+  const buyer = accountCookie(await login(200, user, `${guest}; ${old}`));
+  const browser2 = accountCookie(await login(200, user));
+  const merchant = accountCookie(await login(200, shop));
+  const unrelated = accountCookie(await login(200, other));
+  assert.ok(old !== buyer && buyer !== browser2, 'Sessions must have distinct cookies');
+  error(await expect(401, '/orders', { cookie: `${guest}; ${old}` }), 'account_session_required');
+  const between = await session(`${guest}; ${buyer}`);
+  assert.deepEqual(between.account, { role: 'user', username: user.username });
+  assert.equal((await session(browser2)).scope, between.scope);
+  assert.notEqual(between.scope, guestSession.scope);
+  assert.equal((await session(merchant)).mode, 'merchant');
+  assert.deepEqual(JSON.parse((await expect(200, '/merchant/profile', { cookie: merchant })).body),
+    { username: shop.username, role: 'merchant', store_name: storeName });
+  error(await expect(403, '/merchant/profile', { cookie: buyer }), 'merchant_role_required');
+  error(await expect(403, '/orders', { cookie: `${guest}; ${merchant}` }), 'buyer_role_required');
+  error(await expect(409, '/orders', { cookie: buyer, scope: guestSession.scope }), 'account_scope_changed');
+  error(await expect(409, '/orders', { cookie: guest, scope: between.scope }), 'account_scope_changed');
+  error(await expect(409, '/auth/logout', { method: 'POST', cookie: buyer, scope: guestSession.scope }), 'account_scope_changed');
+
+  const product = await liveProduct(2);
+  const reservePath = `/campaigns/${product.campaign.id}/orders`;
+  const key = randomUUID();
+  error(await expect(403, reservePath, { method: 'POST', cookie: merchant, key }), 'buyer_role_required');
+  error(await expect(409, reservePath, { method: 'POST', cookie: buyer, key, scope: guestSession.scope }), 'account_scope_changed');
+  const order = JSON.parse((await expect(201, reservePath, { method: 'POST', cookie: buyer, key, scope: between.scope })).body);
+  const guestOrder = JSON.parse((await expect(201, reservePath, { method: 'POST', cookie: guest, key: randomUUID() })).body);
+  for (const [own, cookie, someoneElses] of [[order, browser2, guestOrder], [guestOrder, guest, order]]) {
+    const list = JSON.parse((await expect(200, '/orders', { cookie })).body);
+    assert.ok(list.some((o) => o.id === own.id));
+    assert.ok(list.every((o) => o.id !== someoneElses.id));
+    assert.equal(JSON.parse((await expect(200, `/orders/${own.id}/confirm`, { method: 'POST', cookie })).body).status, 'CONFIRMED');
+  }
+  await expect(404, `/orders/${order.id}`, { cookie: unrelated });
+  await expect(404, `/orders/${order.id}/confirm`, { method: 'POST', cookie: guest });
+  error(await expect(403, `/orders/${order.id}/confirm`, { method: 'POST', cookie: merchant }), 'buyer_role_required');
+  error(await expect(403, '/auth/logout', { method: 'POST', cookie: buyer, site: 'https://example.invalid' }), 'origin_not_allowed');
+  const logout = await expect(200, '/auth/logout', { method: 'POST', cookie: buyer, scope: between.scope });
+  assert.match(logout.headers['set-cookie']?.[0] ?? '', /^__Host-flashsale_account=;.*Max-Age=0/);
+  error(await expect(401, '/orders', { cookie: `${guest}; ${buyer}` }), 'account_session_required');
+  assert.equal((await session(`${guest}; ${buyer}`)).scope, guestSession.scope);
+  await expect(200, '/orders', { cookie: browser2 });
+  for (const cookie of [browser2, merchant, unrelated]) await expect(200, '/auth/logout', { method: 'POST', cookie });
+  console.log('HTTPS registration, roles, Secure cookies, stale-tab guard, cross-browser orders, guest isolation, and logout verified.');
 }

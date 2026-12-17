@@ -12,12 +12,17 @@
 <body>
   <header class="top"><div class="wrap bar">
     <a class="logo" href="#shop"><span class="mark" aria-hidden="true">闪</span>闪购集<span class="demo" id="demo-mode">商城演示</span></a>
-    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">秒杀商城</a><a href="#orders" id="nav-orders">我的订单</a></nav>
+    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">秒杀商城</a><a href="#orders" id="nav-orders">我的订单</a><a href="#merchant" id="nav-merchant" hidden>商户中心</a></nav>
     <label class="account" id="local-account" hidden>演示身份 <select id="buyer"><option value="1001">买家 1001</option><option value="1002">买家 1002</option><option value="1003">买家 1003</option></select></label>
-    <span class="account" id="visitor-account" hidden>访客身份</span>
+    <div id="store-account" class="account account-tools" hidden>
+      <span id="account-label">访客身份</span>
+      <button id="auth-open" class="secondary" type="button" hidden>登录 / 注册</button>
+      <button id="auth-logout" class="secondary" type="button" hidden>退出登录</button>
+    </div>
   </div></header>
   <main class="wrap">
     <p id="session-notice" role="status">正在初始化演示身份…</p>
+    <p id="account-notice" class="feedback" role="status" hidden></p>
     <button id="session-retry" type="button" class="secondary" hidden>重新连接</button>
     <section id="shop" aria-labelledby="shop-title">
       <div class="hero">
@@ -25,7 +30,7 @@
           <span class="event-label"><span aria-hidden="true">⚡</span> 闪购集 · 数码专场</span>
           <h1 id="shop-title">限时秒杀<span>桌面装备专场</span></h1>
           <p>选好商品，到点开抢。每场每人限购一件，抢到后为你保留 15 分钟。</p>
-          <div class="hero-actions"><a class="primary" href="#catalog">逛秒杀专场 <span aria-hidden="true">↓</span></a><a class="hero-orders" href="#orders">查看我的订单 <span aria-hidden="true">→</span></a></div>
+          <div class="hero-actions"><a class="primary" href="#catalog">逛秒杀专场 <span aria-hidden="true">↓</span></a><a class="hero-orders" id="hero-orders" href="#orders">查看我的订单 <span aria-hidden="true">→</span></a></div>
         </div>
         <div class="feature" id="feature" hidden>
           <div class="feature-head"><span>专场推荐</span><span id="feature-status" class="event-state"></span></div>
@@ -48,7 +53,43 @@
       <p class="muted">显示当前身份最近 30 笔订单。待确认订单超时后，库存会自动释放。</p>
       <p id="order-info" role="status"></p><div id="order-list" class="orders"></div>
     </section>
+    <section id="merchant" aria-labelledby="merchant-title" hidden>
+      <div class="section-head"><div><span class="eyebrow">MERCHANT CENTER</span><h1 id="merchant-title">商户中心</h1></div><a href="#shop">返回商城 →</a></div>
+      <p id="merchant-info" role="status"></p>
+      <article id="merchant-profile" class="merchant-card" hidden>
+        <span class="eyebrow">我的店铺</span><h2 id="merchant-store"></h2>
+        <p id="merchant-name" class="muted"></p>
+        <p>当前版本仅展示店铺资料，暂不支持上架商品、修改库存或创建活动。商户账号不能以买家身份下单。</p>
+      </article>
+    </section>
   </main>
+  <dialog id="auth-dialog" aria-labelledby="auth-title">
+    <form method="dialog" class="dialog-close"><button id="auth-close" aria-label="关闭账号窗口">×</button></form>
+    <div class="auth-copy">
+      <span class="eyebrow">闪购集账号</span><h2 id="auth-title">登录</h2>
+      <div class="auth-options" role="group" aria-label="登录或注册">
+        <button type="button" class="secondary" data-auth="login" aria-pressed="true">登录</button>
+        <button type="button" class="secondary" data-auth="user" aria-pressed="false">注册用户</button>
+        <button type="button" class="secondary" data-auth="merchant" aria-pressed="false">注册商户</button>
+      </div>
+      <form id="auth-form" method="post" action="/auth/login">
+        <label for="auth-username">用户名</label>
+        <input id="auth-username" required autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" aria-describedby="username-help">
+        <p id="username-help" class="small muted">3–32 位字母、数字或下划线，不区分大小写。</p>
+        <label for="auth-password">密码</label>
+        <input id="auth-password" type="password" required autocomplete="current-password" aria-describedby="password-help">
+        <p id="password-help" class="small muted">密码须为 15–128 个字符，请勿使用其他平台的密码。</p>
+        <div id="store-field" hidden>
+          <label for="auth-store">店铺名称</label>
+          <input id="auth-store" disabled aria-describedby="store-help">
+          <p id="store-help" class="small muted">2–40 个字符，注册后可访问自己的商户中心。</p>
+        </div>
+        <p id="auth-feedback" class="feedback" role="status"></p>
+        <button id="auth-submit" class="primary" type="submit">登录</button>
+      </form>
+      <p class="small muted">你可以继续以访客身份浏览和抢购；已有的访客订单不会合并到账号。</p>
+    </div>
+  </dialog>
   <dialog id="detail" aria-labelledby="detail-name">
     <form method="dialog" class="dialog-close"><button aria-label="关闭商品详情">×</button></form>
     <div id="detail-art" class="art" aria-hidden="true"></div>
