@@ -184,6 +184,11 @@ dialog::backdrop { background: #20130faa; }
 .feature-foot, .card-body, .detail-copy, .merchant-entry { overflow-wrap: anywhere; }
 .service-strip { border-radius: 10px; }
 .store-name { color: var(--brand-dark); }
+.store-link { align-self: flex-start; text-decoration: underline; text-underline-offset: 3px; }
+.seller-banner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;
+  margin-top: 24px; padding: clamp(18px, 3vw, 36px); border: 1px solid var(--line); border-radius: var(--radius); background: var(--white); }
+.seller-banner h1 { font-size: clamp(26px, 4vw, 42px); overflow-wrap: anywhere; }
+.seller-banner p { margin-top: 6px; }
 .product-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .parcel { background: radial-gradient(ellipse at center, #fff9f6, #f2e1dd); color: #9e4b43; }
 .result-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; overflow-wrap: anywhere; font-size: 14px; }

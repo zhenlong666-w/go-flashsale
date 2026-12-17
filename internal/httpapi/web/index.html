@@ -31,12 +31,16 @@
     <p id="account-notice" class="feedback" role="status" hidden></p>
     <button id="session-retry" type="button" class="secondary" hidden>重新连接</button>
     <section id="shop" aria-labelledby="shop-title">
-      <div class="home-layout">
+      <header id="seller-banner" class="seller-banner" hidden>
+        <div><span class="eyebrow">店铺首页</span><h1 id="seller-title" tabindex="-1">店铺商品</h1><p id="seller-description" class="muted"></p></div>
+        <a class="secondary" href="#shop">返回全部店铺</a>
+      </header>
+      <div id="home-layout" class="home-layout">
       <aside class="categories" aria-label="商品分类"><h2>商品分类</h2><div id="category-list"></div></aside>
       <div class="hero">
         <div class="hero-copy">
           <span class="event-label"><span aria-hidden="true">⚡</span> 闪购集 · 限时特惠</span>
-          <h1 id="shop-title">限时秒杀<span>好物低价抢</span></h1>
+          <h1 id="shop-title" tabindex="-1">限时秒杀<span>好物低价抢</span></h1>
           <p>选好商品，到点开抢。每场每人限购一件，抢到后为你保留 15 分钟。</p>
           <div class="hero-actions"><a class="primary" href="#catalog">逛秒杀专场 <span aria-hidden="true">↓</span></a><a class="hero-orders" id="hero-orders" href="#orders">查看我的订单 <span aria-hidden="true">→</span></a></div>
         </div>
@@ -47,8 +51,8 @@
         </div>
       </div>
       </div>
-      <div class="service-strip" aria-label="秒杀规则"><span><b>01</b> 每场限购一件</span><span><b>02</b> 抢到后预占 15 分钟</span><span><b>03</b> 模拟确认，不扣款</span></div>
-      <div class="section-head" id="catalog"><div><span class="eyebrow">SHOP &amp; FLASH SALE</span><h2>全部商品</h2></div><p>库存约每 5 秒更新</p></div>
+      <div id="home-services" class="service-strip" aria-label="秒杀规则"><span><b>01</b> 每场限购一件</span><span><b>02</b> 抢到后预占 15 分钟</span><span><b>03</b> 模拟确认，不扣款</span></div>
+      <div class="section-head" id="catalog"><div><span class="eyebrow">SHOP &amp; FLASH SALE</span><h2 id="catalog-title">全部商品</h2></div><p>库存约每 5 秒更新</p></div>
       <div class="filters" role="group" aria-label="筛选活动状态">
         <button type="button" data-filter="all" aria-pressed="true">全部 <span id="count-all">0</span></button>
         <button type="button" data-filter="regular" aria-pressed="false">普通商品 <span id="count-regular">0</span></button>
@@ -193,7 +197,7 @@
   <dialog id="detail" aria-labelledby="detail-name">
     <form method="dialog" class="dialog-close"><button aria-label="关闭商品详情">×</button></form>
     <div id="detail-art" class="art" aria-hidden="true"></div>
-    <div class="detail-copy"><span class="eyebrow" id="detail-tag"></span><h2 id="detail-name"></h2><p class="muted" id="detail-desc"></p><p class="price" id="detail-price"></p>
+    <div class="detail-copy"><span class="eyebrow" id="detail-tag"></span> <a id="detail-store" class="small store-name store-link" hidden></a><h2 id="detail-name"></h2><p class="muted" id="detail-desc"></p><p class="price" id="detail-price"></p>
       <dl class="stock"><div><dt id="available-label">可抢</dt><dd id="available">—</dd></div><div><dt>已预占</dt><dd id="reserved">—</dd></div><div><dt>已成交</dt><dd id="sold">—</dd></div></dl>
       <p id="detail-time" class="muted"></p><p id="detail-info" class="feedback" role="status"></p>
       <div class="actions"><button type="button" class="primary" id="purchase" disabled></button><button type="button" class="secondary" id="open-cart" hidden>查看购物车</button><button type="button" class="secondary" id="open-orders" hidden>查看我的订单</button></div>

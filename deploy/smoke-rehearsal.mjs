@@ -61,6 +61,8 @@ const shell = await expect(200, '/assets/store.js');
 assert.match(shell.headers['content-type'], /javascript/);
 assert.match(shell.body, /import \{ buildCartGroups \} from '\.\/cart\.mjs'/);
 assert.match((await expect(200, '/assets/cart.mjs')).headers['content-type'], /javascript/);
+assert.match(shell.body, /from '\.\/sellers\.mjs'/);
+assert.match((await expect(200, '/assets/sellers.mjs')).headers['content-type'], /javascript/);
 await expect(404, '/readyz');
 await expect(404, '/healthz');
 await expect(401, '/orders');

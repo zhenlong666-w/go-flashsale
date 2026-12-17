@@ -16,6 +16,7 @@ func registerStorefrontPages(router *gin.Engine) {
 		{"/assets/store.css", "store.css", "text/css; charset=utf-8"},
 		{"/assets/store.js", "store.js", "text/javascript; charset=utf-8"},
 		{"/assets/cart.mjs", "cart.mjs", "text/javascript; charset=utf-8"},
+		{"/assets/sellers.mjs", "sellers.mjs", "text/javascript; charset=utf-8"},
 	}
 	for _, asset := range assets {
 		content, err := storefrontFiles.ReadFile("web/" + asset.name)

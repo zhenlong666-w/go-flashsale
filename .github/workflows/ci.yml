@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test shopping cart presentation logic
-        run: node --test deploy/cart-groups.test.mjs
+      - name: Test storefront presentation logic
+        run: node --test deploy/cart-groups.test.mjs deploy/sellers.test.mjs
       - name: Run disposable HTTPS smoke tests
         run: node deploy/verify-https.mjs

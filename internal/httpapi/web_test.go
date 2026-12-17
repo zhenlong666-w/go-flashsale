@@ -16,6 +16,7 @@ func TestStorefrontPageAndAssets(t *testing.T) {
 		{"/assets/store.css", "text/css", ".product-grid"},
 		{"/assets/store.js", "text/javascript", "/products"},
 		{"/assets/cart.mjs", "text/javascript", "export function buildCartGroups"},
+		{"/assets/sellers.mjs", "text/javascript", "export function storeFromHash"},
 		{"/healthz", "application/json", `"status":"ok"`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
