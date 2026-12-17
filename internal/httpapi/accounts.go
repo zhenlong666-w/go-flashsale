@@ -46,7 +46,9 @@ func (a *accountAPI) register(r *gin.RouterGroup) {
 	writes.POST("/register/merchant", limit, a.signup(accounts.RoleMerchant))
 	writes.POST("/login", limit, a.login)
 	writes.POST("/logout", a.logout)
-	r.GET("/merchant/profile", a.merchant)
+	r.GET("/merchant/profile", a.requireMerchant(false), func(c *gin.Context) {
+		c.JSON(http.StatusOK, c.MustGet("merchant_account"))
+	})
 }
 
 func (a *accountAPI) token(r *http.Request) (string, bool) {
@@ -131,24 +133,6 @@ func (a *accountAPI) requireBuyer(write bool) gin.HandlerFunc {
 		c.Set(visitorBuyerKey, account.BuyerID())
 		c.Next()
 	}
-}
-
-func (a *accountAPI) merchant(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	token, _ := a.token(c.Request)
-	account, err := a.current(c, token)
-	if err != nil {
-		accountError(c, err)
-		return
-	}
-	if !matchesStorefrontScope(c, account.BuyerID()) {
-		return
-	}
-	if account.Role != accounts.RoleMerchant {
-		fail(c, http.StatusForbidden, "merchant_role_required")
-		return
-	}
-	c.JSON(http.StatusOK, account)
 }
 
 func accountBody(c *gin.Context, dst any) bool {

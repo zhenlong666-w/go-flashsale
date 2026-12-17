@@ -8,6 +8,7 @@ type Product struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Category    string    `json:"category"`
+	StoreName   string    `json:"store_name"`
 	PriceCents  uint      `json:"price_cents"`
 	Campaign    *Campaign `json:"campaign" gorm:"-"`
 }

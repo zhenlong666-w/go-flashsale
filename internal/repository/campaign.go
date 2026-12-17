@@ -18,6 +18,14 @@ func (r *MySQL) CreateCampaign(ctx context.Context, campaign order.Campaign) (or
 	if !stock.CampaignOnly {
 		return order.Campaign{}, order.ErrCampaignSKU
 	}
+	// The legacy trusted-local route may only open rounds on non-merchant inventory.
+	var owned int64
+	if err := r.db.WithContext(ctx).Table("products").Where("sku_id = ? AND merchant_id IS NOT NULL", campaign.SKUID).Count(&owned).Error; err != nil {
+		return order.Campaign{}, err
+	}
+	if owned > 0 {
+		return order.Campaign{}, order.ErrMerchantProduct
+	}
 	err = r.db.WithContext(ctx).Table("campaigns").Create(&campaign).Error
 	return campaign, err
 }

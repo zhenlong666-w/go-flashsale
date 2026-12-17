@@ -1,0 +1,84 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"flashsale/internal/accounts"
+	"flashsale/internal/order"
+	"github.com/gin-gonic/gin"
+)
+
+func bindMerchantBody(c *gin.Context, value any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	d.DisallowUnknownFields()
+	return d.Decode(value) == nil && errors.Is(d.Decode(new(any)), io.EOF)
+}
+
+func (a *accountAPI) requireMerchant(write bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if write && !a.visitor.sameOrigin(c) {
+			return
+		}
+		token, _ := a.token(c.Request)
+		account, err := a.current(c, token)
+		if err != nil {
+			c.Abort()
+			accountError(c, err)
+			return
+		}
+		if !matchesStorefrontScope(c, account.BuyerID()) {
+			return
+		}
+		if account.Role != accounts.RoleMerchant {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "merchant_role_required"})
+			return
+		}
+		c.Set("merchant_account", account)
+		c.Set(visitorBuyerKey, account.BuyerID()) // shared write-limiter key, not the ownership ID
+		c.Next()
+	}
+}
+
+func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.MerchantService, limiter gin.HandlerFunc) {
+	group := r.Group("/merchant")
+	owner := func(c *gin.Context) uint64 { return c.MustGet("merchant_account").(accounts.Account).ID }
+	read, write := a.requireMerchant(false), a.requireMerchant(true)
+	run := func(status int, f func(*gin.Context, context.Context) (any, error)) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+			defer cancel()
+			result, err := f(c, ctx)
+			if err != nil {
+				handleError(c, err)
+				return
+			}
+			c.JSON(status, result)
+		}
+	}
+	group.GET("/products", read, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
+		return service.Products(ctx, owner(c))
+	}))
+	group.GET("/orders", read, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
+		return service.Orders(ctx, owner(c))
+	}))
+	group.POST("/products", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {
+		var req order.MerchantProductRequest
+		if !bindMerchantBody(c, &req) {
+			return nil, order.ErrInvalidOrder
+		}
+		return service.Publish(ctx, owner(c), req)
+	}))
+	group.POST("/products/:sku/campaigns", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {
+		var req order.MerchantRoundRequest
+		if !bindMerchantBody(c, &req) {
+			return nil, order.ErrInvalidOrder
+		}
+		return service.OpenRound(ctx, owner(c), c.Param("sku"), req)
+	}))
+}

@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', productsLoaded: false, mode: null, scope: null, merchantRevision: 0 };
+const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', category: '', query: '', productsLoaded: false, mode: null, scope: null, merchantRevision: 0 };
 const local = {
   get(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { value === null ? sessionStorage.removeItem(key) : sessionStorage.setItem(key, value); } catch { /* private mode */ } },
@@ -28,6 +28,10 @@ const errors = {
   auth_rate_limited: '登录或注册请求太频繁，请稍后重试。',
   auth_busy: '账号服务繁忙，请稍后重试。',
   buyer_role_required: '商户账号不能抢购或查看买家订单。',
+  merchant_campaign_busy: '本商品已有未结束的秒杀，或还有待确认订单。',
+  merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
+  merchant_product_not_found: '该商品不属于当前店铺。',
+  invalid_request: '请检查商品资料、金额、库存和活动时间。',
   merchant_role_required: '请使用商户账号访问商户中心。',
   origin_not_allowed: '当前地址不是配置的演示入口，请通过正式地址访问。',
   campaign_buyer_limit: '当前买家已经抢过这场活动，每场限购一件。',
@@ -49,7 +53,7 @@ function element(tag, className, value) {
   return el;
 }
 function paint(target, sku) {
-  const [type, body] = art[sku] || ['', ''];
+  const [type, body] = art[sku] || ['parcel', '<path d="m63 49 67-28 67 28v56l-67 27-67-27z" fill="currentColor"/><path d="m63 49 67 28 67-28m-67 28v55m-33-96 65 28" fill="none" stroke="#fff0ed" stroke-width="4"/>'];
   target.className = `art ${type}`;
   // SVG markup comes exclusively from the fixed illustrations above.
   target.innerHTML = `<svg viewBox="0 0 260 145" aria-hidden="true">${body}</svg>`;
@@ -127,11 +131,31 @@ function stockBreakdown(p) {
 }
 function renderProducts() {
   const phases = ui.products.map((p) => phase(p.campaign));
-  const signature = JSON.stringify([ui.products, phases, ui.filter, ui.productsLoaded, merchant()]);
+  const signature = JSON.stringify([ui.products, phases, ui.filter, ui.category, ui.query, ui.productsLoaded, merchant()]);
   if (ui.rendering.products === signature) return;
   ui.rendering.products = signature;
-  const counts = { all: ui.products.length, live: 0, future: 0 };
-  for (const stage of phases) {
+  const categories = [...new Set(ui.products.map((p) => p.category))];
+  const categorySignature = JSON.stringify([categories, ui.category]);
+  if (ui.rendering.categories !== categorySignature) {
+    const focus = document.activeElement?.dataset.category;
+    const buttons = ['', ...categories].map((category) => {
+      const button = element('button', 'category-button', category || '全部商品');
+      button.type = 'button';
+      button.dataset.category = category;
+      button.setAttribute('aria-pressed', String(category === ui.category));
+      button.addEventListener('click', () => { ui.category = category; renderProducts(); $('catalog').scrollIntoView(); });
+      return button;
+    });
+    $('category-list').replaceChildren(...buttons);
+    if (focus !== undefined) (buttons.find((b) => b.dataset.category === focus) || buttons[0]).focus({ preventScroll: true });
+    ui.rendering.categories = categorySignature;
+  }
+  const query = ui.query.toLocaleLowerCase();
+  const matches = ui.products.filter((p) => (!ui.category || p.category === ui.category) &&
+    (!query || [p.name, p.description, p.category, p.sku_id, p.store_name].join(' ').toLocaleLowerCase().includes(query)));
+  const counts = { all: matches.length, live: 0, future: 0 };
+  for (const product of matches) {
+    const stage = phase(product.campaign);
     if (stage === 'live' || stage === 'future') counts[stage]++;
   }
   for (const [key, count] of Object.entries(counts)) $(`count-${key}`).textContent = count;
@@ -156,7 +180,9 @@ function renderProducts() {
     }
   }
   const focused = document.activeElement?.dataset.sku;
-  const visible = ui.products.filter((_, i) => ui.filter === 'all' || phases[i] === ui.filter);
+  const visible = matches.filter((p) => ui.filter === 'all' || phase(p.campaign) === ui.filter);
+  $('search-summary').hidden = !(ui.query || ui.category || ui.filter !== 'all');
+  $('result-count').textContent = [ui.query && `“${ui.query}”`, ui.category, `共 ${visible.length} 件商品`].filter(Boolean).join(' · ');
   $('products').replaceChildren(...visible.map((p) => {
     const card = element('article', 'card');
     const gallery = element('div', 'card-gallery');
@@ -177,17 +203,17 @@ function renderProducts() {
     see.dataset.sku = p.sku_id;
     see.setAttribute('aria-label', `查看${p.name}秒杀详情`);
     see.addEventListener('click', () => openProduct(p.sku_id));
-    content.append(element('span', 'eyebrow', p.category), element('h3', '', p.name), element('p', 'muted', p.description), group, stockBreakdown(p), see);
+    content.append(element('span', 'eyebrow', p.category), element('h3', '', p.name), element('p', 'muted product-desc', p.description), element('p', 'small store-name', p.store_name || '闪购集自营'), group, stockBreakdown(p), see);
     card.append(gallery, content);
     return card;
   }));
   if (ui.productsLoaded && !visible.length) {
     const placeholder = element('div', 'empty-shelf');
-    const headline = ui.filter === 'live' ? '现在没有进行中的秒杀' : ui.filter === 'future' ? '暂无即将开抢的商品' : '暂时没有商品';
+    const headline = ui.query || ui.category ? '未找到符合条件的商品' : ui.filter === 'live' ? '现在没有进行中的秒杀' : ui.filter === 'future' ? '暂无即将开抢的商品' : '暂时没有商品';
     placeholder.append(element('h3', '', headline));
-    if (ui.filter !== 'all') {
+    if (ui.filter !== 'all' || ui.query || ui.category) {
       const back = element('button', 'secondary', '查看全部商品');
-      back.addEventListener('click', () => selectFilter('all'));
+      back.addEventListener('click', () => { resetSearch(); $('search-input').focus(); });
       placeholder.append(back);
     }
     $('products').append(placeholder);
@@ -234,7 +260,7 @@ function openProduct(sku) {
   if (!p) return;
   paint($('detail-art'), sku);
   $('detail-name').textContent = p.name;
-  $('detail-tag').textContent = p.category + ' / 秒杀商品';
+  $('detail-tag').textContent = `${p.category} / ${p.store_name || '闪购集自营'}`;
   $('detail-desc').textContent = p.description;
   $('detail-price').textContent = price.format(p.price_cents / 100);
   $('detail-info').textContent = '';
@@ -349,28 +375,101 @@ async function confirm(id) {
     busy(false);
   }
 }
+function roundFields(form) {
+  const fields = new FormData(form);
+  return Object.fromEntries(['delay_minutes', 'duration_minutes', 'stock'].map((key) => [key, Number(fields.get(key))]));
+}
+function merchantLists(products, orders) {
+  $('merchant-products').replaceChildren(...products.map((p) => {
+    const card = element('article', 'merchant-entry');
+    const title = element('h3', '', p.name);
+    const details = element('p', 'small muted', `${price.format(p.price_cents / 100)} · 可抢 ${p.available} · 预占 ${p.reserved} · 成交 ${p.sold}`);
+    const window = p.campaign ? ` · ${new Date(p.campaign.ends_at).toLocaleString('zh-CN')} 结束` : '';
+    const time = element('p', 'small muted', eventLabel(p) + window);
+    const action = element('button', 'secondary', '开启下一场');
+    action.type = 'button';
+    action.addEventListener('click', () => {
+      const form = $('round-form');
+      form.reset(); form.dataset.sku = p.sku_id;
+      $('round-product').textContent = p.name;
+      $('round-feedback').textContent = '';
+      $('round-dialog').showModal();
+    });
+    card.append(title, details, time, action);
+    return card;
+  }));
+  if (!products.length) $('merchant-products').append(element('p', 'muted', '还没有商品，请先上架。'));
+  $('merchant-orders').replaceChildren(...orders.map((o) => {
+    const card = element('article', 'order-card');
+    const detail = element('div');
+    detail.append(element('h3', '', o.name), element('p', 'small muted', `#${o.id} · ${new Date(o.created_at).toLocaleString('zh-CN')} · ${price.format(o.price_cents / 100)}`));
+    card.append(detail, element('span', 'tag', statusNames[o.status] || o.status));
+    return card;
+  }));
+  if (!orders.length) $('merchant-orders').append(element('p', 'muted', '当前没有店铺订单。'));
+}
 async function renderMerchant() {
   const revision = ++ui.merchantRevision;
-  $('merchant-profile').hidden = true;
-  $('merchant-store').textContent = '';
-  $('merchant-name').textContent = '';
   const info = $('merchant-info');
   if (!merchant()) {
-    info.textContent = !ui.mode ? '' : '请登录商户账号查看店铺资料。';
+    $('merchant-profile').hidden = true;
+    $('merchant-workspace').hidden = true;
+    info.textContent = !ui.mode ? '' : '请登录商户账号访问工作台。';
     return;
   }
-  info.textContent = '正在读取店铺资料…';
+  $('merchant-store').textContent = ui.account.store_name;
+  $('merchant-name').textContent = `商户账号：${ui.account.username}`;
+  $('merchant-profile').hidden = false;
+  info.textContent = '正在刷新店铺数据…';
+  const current = () => revision === ui.merchantRevision && onMerchant();
   try {
-    const { data } = await api('/merchant/profile', { identity: identity() });
-    if (revision !== ui.merchantRevision || !onMerchant()) return;
-    $('merchant-store').textContent = data.store_name;
-    $('merchant-name').textContent = `商户账号：${data.username}`;
-    $('merchant-profile').hidden = false;
+    const options = { identity: identity() };
+    const [products, orders] = await Promise.all([api('/merchant/products', options), api('/merchant/orders', options)]);
+    if (!current()) return;
+    merchantLists(products.data, orders.data);
+    $('merchant-workspace').hidden = false;
     info.textContent = '';
   } catch (err) {
-    if (revision === ui.merchantRevision && onMerchant() && !sessionChanged(err)) info.textContent = message(err);
+    if (current() && !sessionChanged(err)) info.textContent = message(err);
   }
 }
+async function merchantWrite(form, path, body, feedback, success) {
+  if (!merchant() || form.dataset.saving) return;
+  const active = scope();
+  const button = form.querySelector('button[type="submit"]');
+  form.dataset.saving = '1';
+  button.disabled = true;
+  feedback.textContent = '正在提交…';
+  try {
+    await api(path, { method: 'POST', body, identity: identity() });
+    if (scope() !== active) return;
+    form.reset();
+    if ($('round-dialog').open) $('round-dialog').close();
+    $('merchant-feedback').textContent = success;
+    if (onMerchant()) renderMerchant();
+    refresh('products');
+  } catch (err) {
+    if (scope() === active && !sessionChanged(err)) feedback.textContent = message(err);
+  } finally {
+    delete form.dataset.saving;
+    button.disabled = false;
+  }
+}
+$('merchant-refresh').addEventListener('click', renderMerchant);
+$('publish-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = new FormData(form);
+  const [yuan, part = ''] = String(fields.get('price')).split('.');
+  const body = { ...roundFields(form), name: fields.get('name'), category: fields.get('category'),
+    description: fields.get('description'), price_cents: Number(yuan) * 100 + Number(part.padEnd(2, '0')) };
+  merchantWrite(form, '/merchant/products', body, $('merchant-feedback'), '已上架，买家可在商城搜索到这件商品。');
+});
+$('round-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  merchantWrite(form, `/merchant/products/${encodeURIComponent(form.dataset.sku)}/campaigns`, roundFields(form), $('round-feedback'), '已开启新场次。');
+});
 function route() {
   if ((merchant() && location.hash === '#orders') || (ui.mode && !ui.accountsEnabled && onMerchant())) {
     history.replaceState(null, '', merchant() ? '#merchant' : '#shop');
@@ -393,6 +492,18 @@ $('buyer').addEventListener('change', () => {
   $('order-info').textContent = '正在读取订单…';
   if (onOrders()) refresh('orders');
 });
+function resetSearch() {
+  ui.category = ''; ui.query = ''; $('search-input').value = '';
+  selectFilter('all');
+}
+$('catalog-search').addEventListener('submit', (event) => {
+  event.preventDefault();
+  ui.query = $('search-input').value.trim(); ui.category = ''; ui.filter = 'all';
+  if ($('shop').hidden) { history.pushState(null, '', '#shop'); route(); }
+  renderProducts();
+  $('catalog').scrollIntoView();
+});
+$('reset-search').addEventListener('click', () => { resetSearch(); $('search-input').focus(); });
 for (const filter of document.querySelectorAll('[data-filter]')) {
   filter.addEventListener('click', () => selectFilter(filter.dataset.filter));
 }
@@ -435,6 +546,12 @@ async function initializeSession({ landing = false } = {}) {
   ui.mode = null; ui.scope = null; ui.account = null;
   ui.merchantRevision++;
   $('merchant-profile').hidden = true;
+  $('merchant-workspace').hidden = true;
+  $('merchant-products').replaceChildren();
+  $('merchant-orders').replaceChildren();
+  $('merchant-feedback').textContent = '';
+  $('publish-form').reset();
+  if ($('round-dialog').open) $('round-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();
   clearOrders(); updateAccount();

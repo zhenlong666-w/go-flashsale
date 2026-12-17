@@ -108,6 +108,13 @@ func run() error {
 	if visitors != nil && (rate == 0 || maxInFlight == 0) {
 		return errors.New("visitor mode requires positive ORDER_MAX_IN_FLIGHT and ORDER_RATE_LIMIT")
 	}
+	repo := repository.NewMySQL(db)
+	ctxSchema, cancelSchema := context.WithTimeout(context.Background(), 3*time.Second)
+	schemaErr := repo.CheckMerchantSchema(ctxSchema)
+	cancelSchema()
+	if schemaErr != nil {
+		return fmt.Errorf("merchant schema not ready: apply 006_accounts.sql and 008_merchant_storefront.sql in order: %w", schemaErr)
+	}
 	var accountStore *accounts.MySQL
 	if accountMode == "1" {
 		accountStore = accounts.NewMySQL(pool)
@@ -152,6 +159,7 @@ func run() error {
 		config.Admission.RateLimiter = ratelimit.NewRedis(client, "flashsale:order-rate:v1", rate, time.Second)
 		if visitors != nil {
 			if accountStore != nil {
+				config.Merchant = order.NewMerchantService(repo)
 				config.Accounts = httpapi.AccountConfig{
 					Service: accounts.New(accountStore),
 					Address: ratelimit.NewKeyedRedis(client, "flashsale:auth:address:v1:", 16, time.Minute),
@@ -169,7 +177,6 @@ func run() error {
 		}
 	}
 
-	repo := repository.NewMySQL(db)
 	router := httpapi.New(order.NewService(repo), config)
 	if err := router.SetTrustedProxies(trustedProxy); err != nil {
 		return errors.New("invalid trusted proxy IP")

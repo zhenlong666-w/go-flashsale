@@ -8,18 +8,27 @@ import (
 )
 
 func (r *MySQL) Products(ctx context.Context) ([]order.Product, error) {
+	return r.products(ctx, nil)
+}
+
+func (r *MySQL) products(ctx context.Context, owner *uint64) ([]order.Product, error) {
 	var rows []struct {
 		order.Product
 		CampaignID *uint64
 		StartsAt   time.Time
 		EndsAt     time.Time
 	}
-	err := r.db.WithContext(ctx).Table("products AS p").
-		Select("p.*, i.available, i.reserved, i.sold, i.campaign_only, c.id AS campaign_id, c.starts_at, c.ends_at").
+	query := r.db.WithContext(ctx).Table("products AS p").
+		Select("p.*, COALESCE(a.store_name, '闪购集自营') AS store_name, i.available, i.reserved, i.sold, i.campaign_only, c.id AS campaign_id, c.starts_at, c.ends_at").
+		Joins("LEFT JOIN accounts AS a ON a.id = p.merchant_id").
 		Joins("JOIN inventory AS i ON i.sku_id = p.sku_id").
 		Joins(`LEFT JOIN campaigns AS c ON c.id = (
-			SELECT a.id FROM campaigns AS a WHERE a.sku_id = p.sku_id ORDER BY a.id DESC LIMIT 1
-		)`).Order("p.display_order, p.sku_id").Scan(&rows).Error
+			SELECT latest.id FROM campaigns AS latest WHERE latest.sku_id = p.sku_id ORDER BY latest.id DESC LIMIT 1
+		)`)
+	if owner != nil {
+		query = query.Where("p.merchant_id = ?", *owner)
+	}
+	err := query.Order("p.display_order, p.sku_id").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}

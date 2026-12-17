@@ -19,6 +19,7 @@ type Admission struct {
 
 type Config struct {
 	Accounts      AccountConfig
+	Merchant      *order.MerchantService
 	Admission     Admission
 	Visitors      *VisitorSessions // nil selects trusted local mode
 	VisitorLimits VisitorLimits
@@ -44,6 +45,9 @@ func New(service *order.Service, config Config) *gin.Engine {
 	if visitors != nil && config.Accounts.Service != nil {
 		auth := newAccountAPI(visitors, config.Accounts)
 		auth.register(api)
+		if config.Merchant != nil {
+			auth.registerMerchant(api, config.Merchant, visitorWrite)
+		}
 		api.POST("/session", auth.bootstrap)
 		protectedRead, protectedWrite = auth.requireBuyer(false), auth.requireBuyer(true)
 	} else {
@@ -188,6 +192,12 @@ func handleError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, order.ErrInvalidOrder):
 		fail(c, http.StatusBadRequest, "invalid_request")
+	case errors.Is(err, order.ErrMerchantProduct):
+		fail(c, http.StatusNotFound, "merchant_product_not_found")
+	case errors.Is(err, order.ErrMerchantLimit):
+		fail(c, http.StatusConflict, "merchant_catalog_limit")
+	case errors.Is(err, order.ErrMerchantCampaign):
+		fail(c, http.StatusConflict, "merchant_campaign_busy")
 	case errors.Is(err, order.ErrOutOfStock):
 		fail(c, http.StatusConflict, "stock_unavailable")
 	case errors.Is(err, order.ErrIdempotencyConflict):

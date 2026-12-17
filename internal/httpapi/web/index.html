@@ -3,16 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fbf7f3">
+  <meta name="theme-color" content="#f4f4f4">
   <title>闪购集 · 秒杀商城</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/assets/store.css">
   <script src="/assets/store.js" defer></script>
 </head>
 <body>
+  <div class="utility"><div class="wrap">闪购集 · 独立商城演示 <span>模拟交易，不产生费用</span></div></div>
   <header class="top"><div class="wrap bar">
     <a class="logo" href="#shop"><span class="mark" aria-hidden="true">闪</span>闪购集<span class="demo" id="demo-mode">商城演示</span></a>
-    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">秒杀商城</a><a href="#orders" id="nav-orders">我的订单</a><a href="#merchant" id="nav-merchant" hidden>商户中心</a></nav>
+    <form id="catalog-search" class="catalog-search" role="search">
+      <label class="sr-only" for="search-input">搜索商品</label>
+      <input id="search-input" type="search" placeholder="搜索商品、类目或店铺" maxlength="80">
+      <button class="primary" type="submit">搜索</button>
+    </form>
+    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">秒杀商城</a><a href="#orders" id="nav-orders">我的订单</a><a href="#merchant" id="nav-merchant" hidden>商户工作台</a></nav>
     <label class="account" id="local-account" hidden>演示身份 <select id="buyer"><option value="1001">买家 1001</option><option value="1002">买家 1002</option><option value="1003">买家 1003</option></select></label>
     <div id="store-account" class="account account-tools" hidden>
       <span id="account-label">访客身份</span>
@@ -25,10 +31,12 @@
     <p id="account-notice" class="feedback" role="status" hidden></p>
     <button id="session-retry" type="button" class="secondary" hidden>重新连接</button>
     <section id="shop" aria-labelledby="shop-title">
+      <div class="home-layout">
+      <aside class="categories" aria-label="商品分类"><h2>商品分类</h2><div id="category-list"></div></aside>
       <div class="hero">
         <div class="hero-copy">
-          <span class="event-label"><span aria-hidden="true">⚡</span> 闪购集 · 数码专场</span>
-          <h1 id="shop-title">限时秒杀<span>桌面装备专场</span></h1>
+          <span class="event-label"><span aria-hidden="true">⚡</span> 闪购集 · 限时特惠</span>
+          <h1 id="shop-title">限时秒杀<span>好物低价抢</span></h1>
           <p>选好商品，到点开抢。每场每人限购一件，抢到后为你保留 15 分钟。</p>
           <div class="hero-actions"><a class="primary" href="#catalog">逛秒杀专场 <span aria-hidden="true">↓</span></a><a class="hero-orders" id="hero-orders" href="#orders">查看我的订单 <span aria-hidden="true">→</span></a></div>
         </div>
@@ -38,6 +46,7 @@
           <div class="feature-foot"><div><h2 id="feature-name"></h2><p id="feature-price" class="price"></p></div><button class="secondary" type="button" id="feature-open">查看详情 →</button></div>
         </div>
       </div>
+      </div>
       <div class="service-strip" aria-label="秒杀规则"><span><b>01</b> 每场限购一件</span><span><b>02</b> 抢到后预占 15 分钟</span><span><b>03</b> 模拟确认，不扣款</span></div>
       <div class="section-head" id="catalog"><div><span class="eyebrow">FLASH SALE</span><h2>专场商品</h2></div><p>库存约每 5 秒更新</p></div>
       <div class="filters" role="group" aria-label="筛选活动状态">
@@ -45,6 +54,7 @@
         <button type="button" data-filter="live" aria-pressed="false">正在秒杀 <span id="count-live">0</span></button>
         <button type="button" data-filter="future" aria-pressed="false">即将开抢 <span id="count-future">0</span></button>
       </div>
+      <div id="search-summary" class="result-summary" hidden><span id="result-count" role="status"></span><button id="reset-search" type="button" class="secondary">清除筛选</button></div>
       <p id="shop-info" role="status">正在读取商品…</p>
       <div id="products" class="product-grid"></div>
     </section>
@@ -54,13 +64,34 @@
       <p id="order-info" role="status"></p><div id="order-list" class="orders"></div>
     </section>
     <section id="merchant" aria-labelledby="merchant-title" hidden>
-      <div class="section-head"><div><span class="eyebrow">MERCHANT CENTER</span><h1 id="merchant-title">商户中心</h1></div><a href="#shop">返回商城 →</a></div>
+      <div class="section-head"><div><span class="eyebrow">MERCHANT CENTER</span><h1 id="merchant-title">商户工作台</h1></div><a href="#shop">返回商城 →</a></div>
       <p id="merchant-info" role="status"></p>
       <article id="merchant-profile" class="merchant-card" hidden>
         <span class="eyebrow">我的店铺</span><h2 id="merchant-store"></h2>
         <p id="merchant-name" class="muted"></p>
-        <p>当前版本仅展示店铺资料，暂不支持上架商品、修改库存或创建活动。商户账号不能以买家身份下单。</p>
+        <p>管理自家商品和秒杀场次。模拟交易，不产生收款或发货。</p>
+        <button id="merchant-refresh" type="button" class="secondary">刷新工作台</button>
       </article>
+      <div id="merchant-workspace" hidden>
+        <p id="merchant-feedback" class="feedback" role="status"></p>
+        <div class="merchant-layout">
+          <form id="publish-form" class="merchant-panel merchant-form" method="post" action="/merchant/products">
+            <h2>上架并开启首场秒杀</h2>
+            <label>商品名称 <input name="name" required maxlength="80"></label>
+            <label>商品类目 <input name="category" required maxlength="24" placeholder="如 数码配件"></label>
+            <label>商品描述 <input name="description" required maxlength="200"></label>
+            <div class="field-grid">
+              <label>展示价（元） <input name="price" required inputmode="decimal" pattern="[0-9]{1,5}([.][0-9]{1,2})?" placeholder="99.00"></label>
+              <label>首场库存 <input name="stock" type="number" min="1" max="1000" value="10" required></label>
+              <label>几分钟后开抢 <input name="delay_minutes" type="number" min="0" max="1440" value="0" required></label>
+              <label>场次时长（分钟） <input name="duration_minutes" type="number" min="1" max="1440" value="30" required></label>
+            </div>
+            <button type="submit" class="primary">上架商品</button>
+          </form>
+          <section class="merchant-panel"><h2>我的商品</h2><div id="merchant-products" class="merchant-list"></div></section>
+        </div>
+        <section class="merchant-panel"><h2>店铺订单 <small>最近 30 笔</small></h2><div id="merchant-orders" class="merchant-list"></div></section>
+      </div>
     </section>
   </main>
   <dialog id="auth-dialog" aria-labelledby="auth-title">
@@ -89,6 +120,17 @@
       </form>
       <p class="small muted">你可以继续以访客身份浏览和抢购；已有的访客订单不会合并到账号。</p>
     </div>
+  </dialog>
+  <dialog id="round-dialog" aria-labelledby="round-title">
+    <form method="dialog" class="dialog-close"><button aria-label="关闭开场窗口">×</button></form>
+    <form id="round-form" class="merchant-form detail-copy" method="post">
+      <h2 id="round-title">开启下轮秒杀</h2><p id="round-product" class="muted"></p>
+      <label>追加库存 <input name="stock" type="number" min="0" max="1000" value="0" required></label>
+      <label>几分钟后开抢 <input name="delay_minutes" type="number" min="0" max="1440" value="0" required></label>
+      <label>场次时长（分钟） <input name="duration_minutes" type="number" min="1" max="1440" value="30" required></label>
+      <p id="round-feedback" class="feedback" role="status"></p>
+      <button type="submit" class="primary">确认开场</button>
+    </form>
   </dialog>
   <dialog id="detail" aria-labelledby="detail-name">
     <form method="dialog" class="dialog-close"><button aria-label="关闭商品详情">×</button></form>

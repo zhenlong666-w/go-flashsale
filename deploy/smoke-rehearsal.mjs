@@ -58,7 +58,8 @@ await expect(404, '/readyz');
 await expect(404, '/healthz');
 await expect(401, '/orders');
 await expect(404, '/campaigns', { method: 'POST' });
-if (args.includes('--accounts')) await accountsSmoke();
+if (args.includes('--merchant')) await merchantSmoke();
+else if (args.includes('--accounts')) await accountsSmoke();
 else await orderSmoke();
 
 async function liveProduct(quantity) {
@@ -217,4 +218,48 @@ async function accountsSmoke() {
   await expect(200, '/orders', { cookie: browser2 });
   for (const cookie of [browser2, merchant, unrelated]) await expect(200, '/auth/logout', { method: 'POST', cookie });
   console.log('HTTPS registration, roles, Secure cookies, stale-tab guard, cross-browser orders, guest isolation, and logout verified.');
+}
+
+async function merchantSmoke() {
+  const id = randomUUID().replaceAll('-', '').slice(0, 12);
+  const credentials = (prefix) => ({ username: `${prefix}_${id}`, password: randomUUID() });
+  const a = credentials('storea');
+  const b = credentials('storeb');
+  const u = credentials('buyer');
+  const options = (cookie, extra) => ({ cookie, ...extra });
+  for (const [role, account, name] of [['merchant', a, '验收店铺 A'], ['merchant', b, '验收店铺 B'], ['user', u]]) {
+    const store = name ? { store_name: name } : {};
+    await expect(201, `/auth/register/${role}`, { method: 'POST', json: { ...account, ...store } });
+  }
+  const signIn = async (json) => secureCookie(await expect(200, '/auth/login', { method: 'POST', json }), '__Host-flashsale_account');
+  const aCookie = await signIn(a);
+  const bCookie = await signIn(b);
+  const uCookie = await signIn(u);
+  await expect(401, '/merchant/products');
+  await expect(403, '/merchant/orders', options(uCookie));
+  const body = { name: `秒杀演示 ${id}`, description: '端到端验收商品', category: '演示配件', price_cents: 1900, stock: 1, delay_minutes: 0, duration_minutes: 1 };
+  await expect(403, '/merchant/products', options(aCookie, { method: 'POST', json: body, site: 'https://example.invalid' }));
+  await expect(400, '/merchant/products', options(aCookie, { method: 'POST', json: { ...body, merchant_id: 123 } }));
+  const product = JSON.parse((await expect(201, '/merchant/products', options(aCookie, { method: 'POST', json: body }))).body);
+  assert.equal(product.store_name, '验收店铺 A');
+  const shelf = JSON.parse((await expect(200, '/products')).body);
+  assert.ok(shelf.some((p) => p.sku_id === product.sku_id && p.name === body.name && p.store_name === product.store_name));
+  assert.deepEqual(JSON.parse((await expect(200, '/merchant/products', options(bCookie))).body), []);
+  assert.equal(JSON.parse((await expect(200, '/merchant/products', options(aCookie))).body)[0].sku_id, product.sku_id);
+  const round = `/merchant/products/${product.sku_id}/campaigns`;
+  await expect(404, round, options(bCookie, { method: 'POST', json: { stock: 3, delay_minutes: 0, duration_minutes: 1 } }));
+  await expect(409, round, options(aCookie, { method: 'POST', json: { stock: 3, delay_minutes: 0, duration_minutes: 1 } }));
+  const key = `merchant-smoke-${id}`;
+  const purchase = `/campaigns/${product.campaign.id}/orders`;
+  const pending = JSON.parse((await expect(201, purchase, options(uCookie, { method: 'POST', key }))).body);
+  const replay = JSON.parse((await expect(200, purchase, options(uCookie, { method: 'POST', key }))).body);
+  assert.equal(pending.id, replay.id);
+  await expect(200, `/orders/${pending.id}/confirm`, options(uCookie, { method: 'POST' }));
+  const [storeOrder] = JSON.parse((await expect(200, '/merchant/orders', options(aCookie))).body);
+  assert.equal(storeOrder.id, String(pending.id));
+  assert.equal(storeOrder.status, 'CONFIRMED');
+  assert.equal(storeOrder.price_cents, body.price_cents);
+  assert.equal(Object.hasOwn(storeOrder, 'buyer_id'), false);
+  assert.deepEqual(JSON.parse((await expect(200, '/merchant/orders', options(bCookie))).body), []);
+  console.log('HTTPS storefront verified: shop publishes, buyer reserves and replays, owner sees confirmed order, other shop is isolated.');
 }

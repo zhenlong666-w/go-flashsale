@@ -1,0 +1,104 @@
+package order
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+var (
+	ErrMerchantProduct  = errors.New("merchant product not found")
+	ErrMerchantCampaign = errors.New("another round is scheduled or still has reservations")
+	ErrMerchantLimit    = errors.New("merchant catalog limit reached")
+)
+
+const MerchantProductLimit = 20
+
+type MerchantRoundRequest struct {
+	DelayMinutes    int   `json:"delay_minutes"`
+	DurationMinutes int   `json:"duration_minutes"`
+	Stock           int64 `json:"stock"`
+}
+
+func (r MerchantRoundRequest) valid(minimum int64) bool {
+	return r.DelayMinutes >= 0 && r.DelayMinutes <= 1440 && r.DurationMinutes >= 1 &&
+		r.DurationMinutes <= 1440 && r.Stock >= minimum && r.Stock <= 1000
+}
+
+// Window takes database UTC time after the repository acquires its locks.
+func (r MerchantRoundRequest) Window(sku string, now time.Time) Campaign {
+	start := now.Add(time.Duration(r.DelayMinutes) * time.Minute)
+	return Campaign{SKUID: sku, StartsAt: start, EndsAt: start.Add(time.Duration(r.DurationMinutes) * time.Minute)}
+}
+
+type MerchantProductRequest struct {
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Description string `json:"description"`
+	PriceCents  uint   `json:"price_cents"`
+	MerchantRoundRequest
+}
+
+type MerchantOrder struct {
+	ID         uint64    `json:"id,string" gorm:"column:id"`
+	SKUID      string    `json:"sku_id" gorm:"column:sku_id"`
+	Name       string    `json:"name"`
+	PriceCents uint      `json:"price_cents"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type MerchantRepository interface {
+	PublishMerchantProduct(context.Context, uint64, Product, MerchantRoundRequest) (Product, error)
+	OpenMerchantRound(context.Context, uint64, string, MerchantRoundRequest) (Campaign, error)
+	MerchantProducts(context.Context, uint64) ([]Product, error)
+	MerchantOrders(context.Context, uint64) ([]MerchantOrder, error)
+}
+
+type MerchantService struct{ repo MerchantRepository }
+
+func NewMerchantService(repo MerchantRepository) *MerchantService {
+	return &MerchantService{repo: repo}
+}
+
+func (s *MerchantService) Publish(ctx context.Context, owner uint64, req MerchantProductRequest) (Product, error) {
+	name, category, description := strings.TrimSpace(req.Name), strings.TrimSpace(req.Category), strings.TrimSpace(req.Description)
+	if owner == 0 || !catalogText(name, 1, 80) || !catalogText(category, 1, 24) || !catalogText(description, 1, 200) ||
+		req.PriceCents < 1 || req.PriceCents > 9999999 || !req.MerchantRoundRequest.valid(1) {
+		return Product{}, ErrInvalidOrder
+	}
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return Product{}, err
+	}
+	sku := "SHOP-" + strings.ToUpper(hex.EncodeToString(nonce[:]))
+	return s.repo.PublishMerchantProduct(ctx, owner, Product{
+		Inventory: Inventory{SKUID: sku, Available: req.Stock, CampaignOnly: true},
+		Name:      name, Category: category, Description: description, PriceCents: req.PriceCents,
+	}, req.MerchantRoundRequest)
+}
+
+func catalogText(value string, min, max int) bool {
+	n := utf8.RuneCountInString(value)
+	return utf8.ValidString(value) && n >= min && n <= max && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+func (s *MerchantService) OpenRound(ctx context.Context, owner uint64, sku string, req MerchantRoundRequest) (Campaign, error) {
+	if owner == 0 || !skuFormat.MatchString(sku) || !req.valid(0) {
+		return Campaign{}, ErrInvalidOrder
+	}
+	return s.repo.OpenMerchantRound(ctx, owner, sku, req)
+}
+
+func (s *MerchantService) Products(ctx context.Context, owner uint64) ([]Product, error) {
+	return s.repo.MerchantProducts(ctx, owner)
+}
+
+func (s *MerchantService) Orders(ctx context.Context, owner uint64) ([]MerchantOrder, error) {
+	return s.repo.MerchantOrders(ctx, owner)
+}
