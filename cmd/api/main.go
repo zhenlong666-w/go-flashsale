@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"flashsale/internal/order"
 	"flashsale/internal/ratelimit"
 	"flashsale/internal/repository"
+	"flashsale/internal/rounds"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -56,6 +58,13 @@ func run() error {
 		if dsn == "" {
 			return errors.New("visitor mode requires MYSQL_DSN for an isolated demo database")
 		}
+	}
+	autoRounds := os.Getenv("STOREFRONT_AUTO_ROUNDS")
+	if autoRounds != "" && autoRounds != "0" && autoRounds != "1" {
+		return errors.New("STOREFRONT_AUTO_ROUNDS must be 0 or 1")
+	}
+	if autoRounds == "1" && visitors == nil {
+		return errors.New("STOREFRONT_AUTO_ROUNDS requires visitor mode and an isolated database")
 	}
 	if !strings.HasPrefix(origin, "https://") {
 		host, _, err := net.SplitHostPort(addr)
@@ -118,14 +127,14 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	workerCtx, cancelWorker := context.WithCancel(ctx)
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		expiry.Run(workerCtx, repo, time.Second)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { expiry.Run(workerCtx, repo, time.Second) })
+	if autoRounds == "1" {
+		workers.Go(func() { rounds.Run(workerCtx, repo) })
+	}
 	defer func() {
 		cancelWorker()
-		<-workerDone
+		workers.Wait()
 	}()
 	done := make(chan error, 1)
 	go func() {
