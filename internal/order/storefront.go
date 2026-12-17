@@ -11,6 +11,7 @@ type Product struct {
 	StoreName   string    `json:"store_name"`
 	StoreKey    string    `json:"store_key" gorm:"-"`
 	PriceCents  uint      `json:"price_cents"`
+	Listed      bool      `json:"listed"`
 	Campaign    *Campaign `json:"campaign" gorm:"-"`
 }
 

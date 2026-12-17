@@ -105,6 +105,13 @@ func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.Merchan
 		}
 		c.JSON(status, receipt)
 	})
+	group.PUT("/products/:sku/listing", write, limiter, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
+		var req order.MerchantListingRequest
+		if !bindStrictBody(c, &req) {
+			return nil, order.ErrInvalidOrder
+		}
+		return service.SetListing(ctx, owner(c), c.Param("sku"), req)
+	}))
 	group.PUT("/products/:sku/price", write, limiter, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
 		var req order.MerchantPriceRequest
 		if !bindStrictBody(c, &req) {

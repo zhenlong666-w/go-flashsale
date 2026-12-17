@@ -402,6 +402,44 @@ async function priceSmoke() {
   assert.equal(replay.id, original.id);
   assert.equal(replay.items[0].unit_price_cents, 1000);
   console.log('HTTPS pricing verified: scoped edit, stale-price conflict and unchanged original checkout receipt.');
+
+  // Reuse the account: the isolated run intentionally exercises the live
+  // authentication quota. Retry only explicit 429 responses on this fixture.
+  const listing = `/merchant/products/${published.sku_id}/listing`;
+  const change = (listed) => ({ cookie: merchant, method: 'PUT', json: { listed } });
+  async function setListed(listed) {
+    let response = await request(listing, change(listed));
+    if (response.status === 429) {
+      const seconds = Number(response.headers['retry-after']);
+      assert.ok(seconds >= 1 && seconds <= 10, 'invalid merchant write retry window');
+      await sleep(seconds * 1000 + 100);
+      response = await request(listing, change(listed));
+    }
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), { sku_id: published.sku_id, listed });
+  }
+  await expect(401, listing, { method: 'PUT', json: { listed: false } });
+  await expect(403, listing, { ...change(false), site: 'https://example.invalid' });
+  await setListed(false);
+  const publicProduct = async () => JSON.parse((await expect(200, '/products')).body).find(p => p.sku_id === published.sku_id);
+  assert.equal(await publicProduct(), undefined);
+  const owned = JSON.parse((await expect(200, '/merchant/products', { cookie: merchant })).body).find(p => p.sku_id === published.sku_id);
+  assert.equal(owned.listed, false);
+  assert.equal(owned.available, 1);
+  const staleBuyer = await newVisitor();
+  const staleCart = { ...checkout(1299, randomUUID()), cookie: staleBuyer };
+  assert.equal(JSON.parse((await expect(409, '/checkout/orders', staleCart)).body).error, 'checkout_sku_unavailable');
+  const originalReceipt = JSON.parse((await expect(200, '/checkout/orders', initial)).body);
+  assert.equal(originalReceipt.id, original.id);
+  assert.deepEqual(originalReceipt.items, original.items);
+  const history = JSON.parse((await expect(200, '/checkout/orders', { cookie: buyer })).body);
+  assert.deepEqual(history.find(o => o.id === original.id)?.items, original.items);
+  await setListed(true);
+  const live = await publicProduct();
+  assert.equal(live.listed, true);
+  assert.equal(live.available, 1);
+  assert.equal(JSON.parse((await expect(201, '/checkout/orders', staleCart)).body).total_cents, 1299);
+  console.log('HTTPS listing verified: delisted SKU hidden publicly, stale cart rejected, original order preserved and relisting restored checkout.');
 }
 
 async function checkoutSmoke() {

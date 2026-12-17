@@ -12,12 +12,13 @@ import (
 )
 
 var (
-	ErrMerchantProduct          = errors.New("merchant product not found")
-	ErrMerchantCampaign         = errors.New("another round is scheduled or still has reservations")
-	ErrMerchantRegularProduct   = errors.New("regular product cannot open a flash sale round")
-	ErrMerchantFlashSaleProduct = errors.New("flash sale stock can only be added when opening a round")
-	ErrMerchantPriceNotEditable = errors.New("flash sale price cannot be edited")
-	ErrMerchantLimit            = errors.New("merchant catalog limit reached")
+	ErrMerchantProduct            = errors.New("merchant product not found")
+	ErrMerchantCampaign           = errors.New("another round is scheduled or still has reservations")
+	ErrMerchantRegularProduct     = errors.New("regular product cannot open a flash sale round")
+	ErrMerchantFlashSaleProduct   = errors.New("flash sale stock can only be added when opening a round")
+	ErrMerchantListingNotEditable = errors.New("flash sale listing cannot be edited")
+	ErrMerchantPriceNotEditable   = errors.New("flash sale price cannot be edited")
+	ErrMerchantLimit              = errors.New("merchant catalog limit reached")
 )
 
 const MerchantProductLimit = 20
@@ -47,6 +48,15 @@ type MerchantProductRequest struct {
 	Description string `json:"description"`
 	PriceCents  uint   `json:"price_cents"`
 	MerchantRoundRequest
+}
+
+type MerchantListingRequest struct {
+	Listed *bool `json:"listed"`
+}
+
+type MerchantListing struct {
+	SKUID  string `json:"sku_id"`
+	Listed bool   `json:"listed"`
 }
 
 type MerchantPriceRequest struct {
@@ -88,6 +98,7 @@ type MerchantRepository interface {
 	PublishMerchantProduct(context.Context, uint64, Product, MerchantRoundRequest) (Product, error)
 	OpenMerchantRound(context.Context, uint64, string, MerchantRoundRequest) (Campaign, error)
 	RestockMerchantProduct(context.Context, uint64, string, int64, string) (RestockReceipt, bool, error)
+	SetMerchantListing(context.Context, uint64, string, bool) (MerchantListing, error)
 	SetMerchantPrice(context.Context, uint64, string, MerchantPriceRequest) (MerchantPrice, error)
 	MerchantProducts(context.Context, uint64) ([]Product, error)
 	MerchantOrders(context.Context, uint64) ([]MerchantOrder, error)
@@ -127,7 +138,7 @@ func (s *MerchantService) Publish(ctx context.Context, owner uint64, req Merchan
 	sku := "SHOP-" + strings.ToUpper(hex.EncodeToString(nonce[:]))
 	return s.repo.PublishMerchantProduct(ctx, owner, Product{
 		Inventory: Inventory{SKUID: sku, Available: req.Stock, CampaignOnly: campaignOnly},
-		Name:      name, Category: category, Description: description, PriceCents: req.PriceCents,
+		Name:      name, Category: category, Description: description, PriceCents: req.PriceCents, Listed: true,
 	}, req.MerchantRoundRequest)
 }
 
@@ -156,6 +167,13 @@ func (s *MerchantService) SetPrice(ctx context.Context, owner uint64, sku string
 		return MerchantPrice{}, ErrInvalidOrder
 	}
 	return s.repo.SetMerchantPrice(ctx, owner, sku, req)
+}
+
+func (s *MerchantService) SetListing(ctx context.Context, owner uint64, sku string, req MerchantListingRequest) (MerchantListing, error) {
+	if owner == 0 || !skuFormat.MatchString(sku) || req.Listed == nil {
+		return MerchantListing{}, ErrInvalidOrder
+	}
+	return s.repo.SetMerchantListing(ctx, owner, sku, *req.Listed)
 }
 
 func (s *MerchantService) Products(ctx context.Context, owner uint64) ([]Product, error) {

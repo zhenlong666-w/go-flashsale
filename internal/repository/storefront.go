@@ -29,6 +29,8 @@ func (r *MySQL) products(ctx context.Context, owner *uint64) ([]order.Product, e
 		)`)
 	if owner != nil {
 		query = query.Where("p.merchant_id = ?", *owner)
+	} else {
+		query = query.Where("p.listed = TRUE")
 	}
 	err := query.Order("p.display_order, p.sku_id").Scan(&rows).Error
 	if err != nil {

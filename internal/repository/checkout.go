@@ -72,13 +72,17 @@ func (r *MySQL) Checkout(ctx context.Context, buyer uint64, lines []order.CartLi
 			var p struct {
 				Name       string
 				PriceCents uint32
+				Listed     bool
 			}
-			err = tx.Table("products").Select("name, price_cents").Clauses(clause.Locking{Strength: "UPDATE"}).Where("sku_id = ?", line.SKUID).Take(&p).Error
+			err = tx.Table("products").Select("name, price_cents, listed").Clauses(clause.Locking{Strength: "UPDATE"}).Where("sku_id = ?", line.SKUID).Take(&p).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return order.ErrCheckoutSKU
 			}
 			if err != nil {
 				return err
+			}
+			if !p.Listed {
+				return order.ErrCheckoutSKU
 			}
 			if p.PriceCents != line.ExpectedPriceCents {
 				return order.ErrPriceChanged

@@ -11,7 +11,7 @@ import (
 )
 
 func (r *MySQL) CheckMerchantSchema(ctx context.Context) error {
-	if err := r.db.WithContext(ctx).Exec("SELECT merchant_id FROM products LIMIT 0").Error; err != nil {
+	if err := r.db.WithContext(ctx).Exec("SELECT merchant_id, listed FROM products LIMIT 0").Error; err != nil {
 		return err
 	}
 	return r.db.WithContext(ctx).Exec("SELECT sku_id, request_key, quantity, available_after FROM merchant_restocks LIMIT 0").Error
@@ -169,6 +169,22 @@ func (r *MySQL) RestockMerchantProduct(ctx context.Context, owner uint64, sku st
 		return order.RestockReceipt{}, false, err
 	}
 	return receipt, replay, nil
+}
+
+func (r *MySQL) SetMerchantListing(ctx context.Context, owner uint64, sku string, listed bool) (order.MerchantListing, error) {
+	campaignOnly, err := r.merchantSaleType(ctx, owner, sku)
+	if err != nil {
+		return order.MerchantListing{}, err
+	}
+	if campaignOnly {
+		return order.MerchantListing{}, order.ErrMerchantListingNotEditable
+	}
+	// UPDATE takes the same product row lock as checkout, without taking any
+	// inventory lock. Ownership and sale type cannot change after publication.
+	if err := r.db.WithContext(ctx).Table("products").Where("sku_id = ? AND merchant_id = ?", sku, owner).Update("listed", listed).Error; err != nil {
+		return order.MerchantListing{}, err
+	}
+	return order.MerchantListing{SKUID: sku, Listed: listed}, nil
 }
 
 func (r *MySQL) SetMerchantPrice(ctx context.Context, owner uint64, sku string, req order.MerchantPriceRequest) (order.MerchantPrice, error) {

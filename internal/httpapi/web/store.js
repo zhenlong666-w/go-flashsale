@@ -33,6 +33,7 @@ const errors = {
   buyer_role_required: '商户账号不能抢购或查看买家订单。',
   merchant_regular_product: '普通商品不能开启秒杀场次。',
   merchant_flash_sale_product: '秒杀商品请在开启下一场时补货。',
+  merchant_listing_not_editable: '秒杀商品不支持在这里上下架。',
   merchant_price_not_editable: '秒杀商品暂不支持改价。',
   merchant_campaign_busy: '本商品已有未结束的秒杀，或还有待确认订单。',
   merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
@@ -261,7 +262,14 @@ function tick() {
     if (clock.textContent !== text) clock.textContent = text;
   }
   const p = selected();
-  if (!p || !$('detail').open) return;
+  if (!$('detail').open) return;
+  if (!p) {
+    $('detail-time').textContent = '商品当前已不可购。';
+    $('available').textContent = '—';
+    $('purchase').textContent = '当前不可购';
+    $('purchase').disabled = true;
+    return;
+  }
   if (!p.campaign_only) {
     $('detail-time').textContent = '普通商品，库存以提交订单时为准。';
     $('purchase').textContent = !canCart() ? '当前入口不可结算' : p.available > 0 ? '加入购物车' : '暂时缺货';
@@ -425,7 +433,7 @@ function merchantLists(products, orders) {
     const title = element('h3', '', p.name);
     const details = element('p', 'small muted', `${price.format(p.price_cents / 100)} · ${p.campaign_only ? '可抢' : '可购'} ${p.available} · 预占 ${p.reserved} · 已售 ${p.sold}`);
     const window = p.campaign ? ` · ${new Date(p.campaign.ends_at).toLocaleString('zh-CN')} 结束` : '';
-    const time = element('p', 'small muted', eventLabel(p) + window);
+    const time = element('p', 'small muted', p.campaign_only ? eventLabel(p) + window : p.listed ? '在售 · 普通商品' : '已下架 · 可改价、补货');
     card.append(title, details, time);
     if (p.campaign_only) {
       const action = element('button', 'secondary', '开启下一场');
@@ -446,7 +454,10 @@ function merchantLists(products, orders) {
       editPrice.type = 'button';
       editPrice.addEventListener('click', () => openPrice(p));
       const actions = element('div', 'actions');
-      actions.append(action, editPrice);
+      const listing = element('button', 'secondary', p.listed ? '下架商品' : '重新上架');
+      listing.type = 'button';
+      listing.addEventListener('click', () => openListing(p));
+      actions.append(action, editPrice, listing);
       card.append(actions);
     }
     return card;
@@ -549,6 +560,42 @@ $('round-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   merchantWrite(form, `/merchant/products/${encodeURIComponent(form.dataset.sku)}/campaigns`, roundFields(form), $('round-feedback'), '已开启新场次。');
+});
+function openListing(p) {
+  const form = $('listing-form');
+  if (!merchant() || form.dataset.saving) return;
+  const listed = !p.listed;
+  const action = listed ? '重新上架' : '下架';
+  form.dataset.sku = p.sku_id;
+  form.dataset.listed = String(listed);
+  $('listing-title').textContent = `${action}商品`;
+  $('listing-product').textContent = p.name;
+  $('listing-copy').textContent = listed ? '买家可以再次查看并按当前价格和库存购买。' : '商品将从公开货架移除，旧购物车也无法购买；已成交订单不受影响。';
+  $('listing-confirm').textContent = `确认${action}`;
+  $('listing-dialog').showModal();
+}
+$('listing-confirm').addEventListener('click', async () => {
+  const form = $('listing-form'), dialog = $('listing-dialog'), button = $('listing-confirm');
+  if (!merchant() || !dialog.open || form.dataset.saving || !form.dataset.sku) return;
+  const active = scope(), sku = form.dataset.sku, listed = form.dataset.listed === 'true';
+  const feedback = $('merchant-feedback');
+  form.dataset.saving = '1';
+  button.disabled = true;
+  dialog.close();
+  feedback.textContent = '正在更新销售状态…';
+  try {
+    await api(`/merchant/products/${encodeURIComponent(sku)}/listing`, { method: 'PUT', body: { listed }, identity: identity() });
+    if (scope() === active) feedback.textContent = listed ? '商品已重新上架。' : '商品已下架，历史订单不受影响。';
+  } catch (err) {
+    if (scope() !== active || sessionChanged(err)) return;
+    feedback.textContent = !err.status || err.status >= 500 ? '销售状态更新结果未知。请核对工作台，不会自动重试。' : message(err);
+  } finally {
+    if (scope() === active) {
+      await Promise.all([onMerchant() ? renderMerchant() : null, refresh('products')]);
+    }
+    delete form.dataset.saving;
+    button.disabled = false;
+  }
 });
 function yuanToCents(value) {
   const [yuan, fraction = ''] = String(value).split('.');
@@ -696,8 +743,8 @@ function addToCart() {
   if ((found && found.quantity >= 10) || (!found && cart.lines.length >= 20)) {
     feedback.textContent = '每种普通商品最多 10 件，单笔最多 20 种。'; return;
   }
-  if (found) found.quantity++;
-  else cart.lines.push({ sku_id: p.sku_id, quantity: 1 });
+  if (found) { found.quantity++; found.name = p.name; }
+  else cart.lines.push({ sku_id: p.sku_id, quantity: 1, name: p.name });
   saveCart(cart);
   feedback.textContent = `已加入购物车（${found?.quantity || 1} 件）。`;
   $('open-cart').hidden = false;
@@ -718,7 +765,7 @@ function renderCart() {
   function cartRow({ line, product: p, cents }) {
     const row = element('article', 'order-card');
     const details = element('div');
-    const name = p?.name || line.sku_id;
+    const name = p?.name || line.name || line.sku_id;
     details.append(element('h3', '', name));
     const state = p && !p.campaign_only ? `当前可购 ${p.available} 件` : ui.productsLoaded ? '当前不可购' : '正在读取商品…';
     details.append(element('p', 'small muted', `${cents ? price.format(cents / 100) + ' / 件 · ' : ''}${state}`));
@@ -728,13 +775,13 @@ function renderCart() {
     quantity.setAttribute('aria-label', `${name}数量`);
     for (let n = 1; n <= 10; n++) { const choice = element('option', '', String(n)); choice.value = n; quantity.append(choice); }
     quantity.value = line.quantity;
-    quantity.disabled = Boolean(cart.attempt) || ui.busy;
+    quantity.disabled = !p || Boolean(cart.attempt) || ui.busy;
     quantity.addEventListener('change', () => { line.quantity = Number(quantity.value); saveCart(cart); renderCart(); });
     const remove = element('button', 'secondary', '移除');
     remove.type = 'button';
     remove.dataset.cartControl = `remove:${line.sku_id}`;
     remove.setAttribute('aria-label', `移除${name}`);
-    remove.disabled = quantity.disabled;
+    remove.disabled = Boolean(cart.attempt) || ui.busy;
     remove.addEventListener('click', () => { cart.lines = cart.lines.filter((item) => item !== line); saveCart(cart); renderCart(); });
     controls.append(quantity, remove);
     row.append(details, controls);
@@ -772,7 +819,7 @@ async function checkout() {
   if (!cart.attempt) {
     const products = cart.lines.map((line) => ui.products.find((p) => p.sku_id === line.sku_id));
     if (products.some((p, i) => !p || p.campaign_only || p.available < cart.lines[i].quantity)) return;
-    cart.attempt = { key: crypto.randomUUID(), body: { items: cart.lines.map((line, i) => ({ ...line, expected_price_cents: products[i].price_cents })) } };
+    cart.attempt = { key: crypto.randomUUID(), body: { items: cart.lines.map(({ sku_id, quantity }, i) => ({ sku_id, quantity, expected_price_cents: products[i].price_cents })) } };
     saveCart(cart);
   }
   busy(true);
@@ -1044,6 +1091,7 @@ async function initializeSession({ landing = false } = {}) {
   if ($('round-dialog').open) $('round-dialog').close();
   if ($('restock-dialog').open) $('restock-dialog').close();
   if ($('price-dialog').open) $('price-dialog').close();
+  if ($('listing-dialog').open) $('listing-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();
   if ($('checkout-cancel-dialog').open) $('checkout-cancel-dialog').close();

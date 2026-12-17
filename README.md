@@ -71,6 +71,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 | 跨店购物车的商户视图 | `GET /merchant/checkout-orders` 只返回会话店铺的商品快照与本店小计，不返回买家身份、整单金额或其他店铺商品；状态仍是整单状态 | [`repository/merchant.go`](internal/repository/merchant.go) |
 | 普通商品补库存 | `POST /merchant/products/:sku/restocks`，`Idempotency-Key` + `{ "quantity": 6 }`。仅本店普通 SKU；首次 `201`、同键同数量 `200`、不同数量 `409`。`available_after` 是原操作回执，不等于当前可购量。 | [`repository/merchant.go`](internal/repository/merchant.go)、[真库并发测试](internal/repository/merchant_restock_test.go) |
 | 普通商品改价 | `PUT /merchant/products/:sku/price`，传 `expected_price_cents` 和 `price_cents`。仅本店普通 SKU；原价不同返回 `409 price_changed`，前端刷新再编辑。历史订单仍读价格快照；改价结果未知时先查当前价，不自动重放。 | [`repository/merchant.go`](internal/repository/merchant.go)、[并发改价测试](internal/repository/merchant_price_test.go) |
+| 普通商品上下架 | `PUT /merchant/products/:sku/listing`，传 `{ "listed": false }` 下架或 `true` 重新上架。仅本店普通 SKU。下架后公开目录、店铺页和新结算不可用；已有订单及原请求重放不变。下架期间仍可改价、补货。 | [`repository/merchant.go`](internal/repository/merchant.go)、[双连接池回归](internal/repository/merchant_listing_test.go) |
 | 商户并发开下一场 | 同 SKU 锁库存行，锁内读取 MySQL 时间并查重；上一轮仍有预占或未结束时拒绝；加库存与新建场次同事务 | [`repository/merchant.go`](internal/repository/merchant.go) |
 | 秒杀库存与重复请求 | Go channel 做准入，Redis 限频；MySQL 按买家与请求键去重、条件更新库存，事务写入订单 | [`httpapi/admission.go`](internal/httpapi/admission.go)、[`repository/mysql.go`](internal/repository/mysql.go) |
 | 确认和过期回补 | 两条路径按同一订单行锁竞争，只有一次状态变化能移动预占库存 | [`repository/lifecycle.go`](internal/repository/lifecycle.go)、[`expiry/worker.go`](internal/expiry/worker.go) |
@@ -93,6 +94,7 @@ Get-Content -Raw -Encoding utf8 db/init/009_checkout.sql | docker compose exec -
 Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/011_checkout_cancellation.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/012_merchant_restock.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/013_product_listing.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 ```
 
 ## HTTPS 演练与部署
@@ -140,7 +142,7 @@ node deploy/smoke-rehearsal.mjs --accounts
 
 ### 已有 MySQL 卷升级
 
-空卷会自动执行 `db/init`；旧卷不会。启用普通购物车的 API 启动前会检查订单及履约字段，缺迁移时会退出，不会启动 HTTP 或发货 worker。若 API 不就绪，先查 `docker compose ... logs --tail=50 api`；看到 `checkout schema not ready` 时，确认连接的是正确的库，补齐缺失迁移再重启。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。再执行 `011_checkout_cancellation.sql` 一次开启订单取消。最后执行可重跑的 `012_merchant_restock.sql` 添加普通商品补货记录；缺此表时启用商户账号的 API 会报 `merchant schema not ready`。按实际版本只执行缺少的迁移；已应用到 `011` 的库只需执行 `012`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
+空卷会自动执行 `db/init`；旧卷不会。启用普通购物车的 API 启动前会检查订单及履约字段，缺迁移时会退出，不会启动 HTTP 或发货 worker。若 API 不就绪，先查 `docker compose ... logs --tail=50 api`；看到 `checkout schema not ready` 时，确认连接的是正确的库，补齐缺失迁移再重启。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。再执行 `011_checkout_cancellation.sql` 一次开启订单取消。执行可重跑的 `012_merchant_restock.sql` 添加普通商品补货记录，再执行 `013_product_listing.sql` 一次增加商品在售标记，既有商品默认在售。缺补货表或在售字段时，所有模式的 API 均会报 `merchant schema not ready`，不会启动 HTTP。按实际版本只执行缺少的迁移；已应用到 `012` 的库只需执行 `013`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
 
 ```powershell
 docker @rehearsal up -d --wait mysql
@@ -151,6 +153,7 @@ Get-Content -Raw -Encoding utf8 db/init/009_checkout.sql | docker @rehearsal exe
 Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/011_checkout_cancellation.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/012_merchant_restock.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/013_product_listing.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 # 确认 SQL 成功后再启动新版 API。
 docker @rehearsal up -d --build --wait
 ```
@@ -164,9 +167,9 @@ docker @rehearsal build api
 ./deploy/verify-checkout-upgrade.ps1
 ```
 
-脚本使用无端口映射的临时容器和独立网络，不读取演练或生产库，不使用现有数据库卷。验证空库全量初始化、`009` 漏升级被拒绝、应用 `010` 后重新就绪且旧订单快照保留；退出时清理脚本创建的临时资源。它不代替上线前的备份和外网验收。
+脚本使用无端口映射的临时容器和独立网络，不读取演练或生产库，不使用现有数据库卷。验证空库全量初始化、缺 `010`、`011` 或 `013` 时不能启动，补齐后重新就绪且旧订单快照保留；同时验证旧商品默认在售；退出时清理脚本创建的临时资源。它不代替上线前的备份和外网验收。
 
-另一个发版自检用 `node deploy/verify-https.mjs` 构建并启动临时 HTTPS 商城，从空库走匿名秒杀、商户上架及隔离、普通购物车签收。它要求 Docker Compose 和 Node.js；只监听 `127.0.0.1:18444`，使用独立 Docker 项目和 `10.245.233.0/28` 代理子网（两者须未占用）。只信任从该项目导出的 CA，不写入系统信任，不读 `.env.rehearsal`，也不改动 `18443` 的演示站。运行结束清理临时容器、卷、本次构建的镜像标签和 CA。GitHub Actions 同样运行这条命令。
+另一个发版自检用 `node deploy/verify-https.mjs` 构建并启动临时 HTTPS 商城，从空库走匿名秒杀、商户上架与隔离、补货、改价、上下架和普通购物车签收。它要求 Docker Compose 和 Node.js；只监听 `127.0.0.1:18444`，使用独立 Docker 项目和 `10.245.233.0/28` 代理子网（两者须未占用）。只信任从该项目导出的 CA，不写入系统信任，不读 `.env.rehearsal`，也不改动 `18443` 的演示站。运行结束清理临时容器、卷、本次构建的镜像标签和 CA。GitHub Actions 同样运行这条命令。
 
 ### 公网演示（Linux 单机）
 

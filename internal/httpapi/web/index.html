@@ -193,6 +193,16 @@
       <button type="submit" class="primary">保存新价格</button>
     </form>
   </dialog>
+  <dialog id="listing-dialog" aria-labelledby="listing-title" aria-describedby="listing-copy">
+    <form id="listing-form" method="dialog" class="detail-copy">
+      <h2 id="listing-title"></h2><p id="listing-product"></p>
+      <p id="listing-copy" class="muted"></p>
+      <div class="actions">
+        <button class="secondary" autofocus>返回</button>
+        <button class="primary" id="listing-confirm" type="button"></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="checkout-cancel-dialog" aria-labelledby="checkout-cancel-title" aria-describedby="checkout-cancel-copy">
     <form method="dialog" class="detail-copy">
       <h2 id="checkout-cancel-title">取消普通订单</h2>
