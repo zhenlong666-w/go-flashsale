@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -27,6 +28,14 @@ func main() {
 }
 
 func run() error {
+	maxInFlight := 16
+	if value := os.Getenv("ORDER_MAX_IN_FLIGHT"); value != "" {
+		n, err := strconv.ParseUint(value, 10, 16)
+		if err != nil || n > 1024 {
+			return fmt.Errorf("ORDER_MAX_IN_FLIGHT must be an integer from 0 to 1024")
+		}
+		maxInFlight = int(n)
+	}
 	dsn := os.Getenv("MYSQL_DSN")
 	if dsn == "" {
 		dsn = "flashsale:flashsale_dev@tcp(127.0.0.1:13307)/flashsale?parseTime=true&timeout=3s"
@@ -50,7 +59,7 @@ func run() error {
 
 	repo := repository.NewMySQL(db)
 	srv := &http.Server{
-		Addr: addr, Handler: httpapi.New(order.NewService(repo)),
+		Addr: addr, Handler: httpapi.New(order.NewService(repo), maxInFlight),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
@@ -68,7 +77,7 @@ func run() error {
 	}()
 	done := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", addr)
+		slog.Info("listening", "addr", addr, "max_order_in_flight", maxInFlight)
 		done <- srv.ListenAndServe()
 	}()
 	select {

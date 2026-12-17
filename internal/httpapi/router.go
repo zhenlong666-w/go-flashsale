@@ -12,11 +12,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func New(service *order.Service) *gin.Engine {
+func New(service *order.Service, maxOrderInFlight int) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
-	router.POST("/orders", func(c *gin.Context) {
+	admitOrder := orderAdmission(maxOrderInFlight)
+	router.POST("/orders", admitOrder, func(c *gin.Context) {
 		var req order.Request
 		if !bindBody(c, &req) {
 			return
@@ -39,7 +40,7 @@ func New(service *order.Service) *gin.Engine {
 		}
 		c.JSON(http.StatusCreated, campaign)
 	})
-	router.POST("/campaigns/:id/orders", func(c *gin.Context) {
+	router.POST("/campaigns/:id/orders", admitOrder, func(c *gin.Context) {
 		var req struct {
 			BuyerID uint64 `json:"buyer_id"`
 		}

@@ -48,7 +48,7 @@ func TestMySQLReservation(t *testing.T) {
 		}
 		pool.SetMaxOpenConns(16)
 		t.Cleanup(func() { _ = pool.Close() })
-		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db))))
+		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), 0))
 		t.Cleanup(server.Close)
 		return db, server
 	}
