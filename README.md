@@ -1,6 +1,6 @@
 # Go 秒杀与库存预占服务
 
-一个可本机体验的 Go 秒杀商城，包含商品首页、商品详情、活动和订单中心。后端支持单 SKU 活动、活动时间窗、每人限购、库存预占、订单确认、超时释放和请求幂等。Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB，Redis 用于多实例共享下单限频。
+一个可本机体验、支持容器化部署的 Go 秒杀商城，包含商品首页、商品详情、活动和订单中心。后端支持单 SKU 活动、活动时间窗、每人限购、库存预占、订单确认、超时释放和请求幂等。Gin 提供 HTTP 接口，GORM 操作 MySQL/InnoDB，Redis 用于多实例共享下单限频。
 
 项目从库存正确性到浏览器演示的开发顺序、验收和提交见 [开发主线](DEVELOPMENT.md)。
 
@@ -54,6 +54,54 @@ Get-Content -Raw db/init/004_campaigns.sql | docker compose exec -T mysql sh -c 
 Get-Content -Raw -Encoding utf8 db/init/005_storefront.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 ```
 
+## HTTPS 演练与部署
+
+`compose.deploy.yaml` 是独立的单机演示栈，不依赖开发用的 `compose.yaml`。浏览器 → Caddy（HTTPS）→ Go API → MySQL / Redis。只有 Caddy 发布主机端口；MySQL、Redis 和 API 不发布端口。Caddy 保留浏览器 `Origin`、覆盖客户端地址头；应用只信任代理在内部专网的固定 IP。MySQL 保留订单，Redis 仅保存临时计数。**HTTPS 演练并不代表已有公网地址。**
+
+### 本机 HTTPS 演练（PowerShell 7）
+
+使用近期的 Docker Engine 与 Docker Compose（本项目用 Docker Desktop 的 Compose v5 验证）；只有可选的冒烟脚本需要 Node.js。新建 `.env.rehearsal`，三个值分别生成；不要复用或提交密钥。如果已有该文件，保留原样，不要因重新演练而轮换凭据。
+
+```powershell
+if (-not (Test-Path .env.rehearsal)) {
+    function New-RandomHex { [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant() }
+    @(
+        'FLASHSALE_DOMAIN=localhost'
+        "FLASHSALE_SESSION_KEY=$(New-RandomHex)"
+        "FLASHSALE_DB_PASSWORD=$(New-RandomHex)"
+        "FLASHSALE_DB_ROOT_PASSWORD=$(New-RandomHex)"
+        'FLASHSALE_PROXY_SUBNET=172.30.232.0/28'
+        'FLASHSALE_PROXY_DYNAMIC_RANGE=172.30.232.8/29'
+        'FLASHSALE_PROXY_IP=172.30.232.2'
+    ) | Set-Content -Encoding utf8 .env.rehearsal
+}
+$rehearsal = @('compose', '--env-file', '.env.rehearsal', '-p', 'flashsale-rehearsal', '-f', 'compose.deploy.yaml', '-f', 'compose.rehearsal.yaml')
+docker @rehearsal up -d --build --wait
+docker @rehearsal cp edge:/data/caddy/pki/authorities/local/root.crt .rehearsal-ca.pem
+node deploy/smoke-rehearsal.mjs
+```
+
+演练地址是 `https://localhost:18443`，只绑定回环。脚本使用导出的本地 CA 验证证书和主机名，不修改系统信任。脚本会创建两笔模拟确认订单；追加 `--sellout` 会买完一个 SKU 的剩余库存并等待下一场补货（最多约三分钟）。只在无人操作的独立演练环境运行它。需要手动点页面但不想导入演练 CA 时，继续用上文的 HTTP 开发版。`docker @rehearsal down` 停止并移除演练容器和网络，保留卷。
+
+若本地无法直连镜像仓库或默认 Go 模块代理，可以在演练 env 文件中设置 `FLASHSALE_CADDY_IMAGE`、`FLASHSALE_GO_IMAGE`、`FLASHSALE_API_BASE_IMAGE` 和 `FLASHSALE_GO_PROXY`。选用可信的上游镜像源并核对摘要；不要关闭 Go 模块校验。MySQL 和 Redis 仍需事先可拉取或已在本机缓存。
+
+### 公网演示（Linux 单机）
+
+1. 使用专用 Linux 主机和小写 DNS 域名（如 `sale.example.com`，不含协议、端口、路径）；将 A 记录指向服务器，先用 IPv4 验收；只有在 IPv6 可达且实测 Caddy 能区分真实 IPv6 来源时，才追加 AAAA。TCP 80/443 应可从公网到达 Caddy，且未被其他服务占用。不要开放数据库或 Go API 端口，也不要直接把 CDN 放在前面再依赖当前 IP 限频策略。
+2. 拷贝 `.env.deploy.example` 到 `.env.deploy`，权限设为 `600`，填写域名。用 `openssl rand -hex 32` **分别**生成签名密钥、MySQL 账号口令和 root 口令；保存在部署机，不要发到聊天或提交。代理子网若与本机现有 Docker 网络冲突，成组修改子网、动态分配范围和固定代理 IP，固定地址必须在子网内但不在动态范围内。
+3. 用部署文件启动，不叠加演练覆盖。Caddy 为公网域名申请和续签证书并将 HTTP 跳转到 HTTPS。部署完必须从外部网络用正常证书信任打开商城，再验证两个独立浏览器身份抢购、确认和越权拒绝，并从不同网络验证限频按实际来源地址区分。
+
+```sh
+docker compose --env-file .env.deploy -f compose.deploy.yaml config --quiet
+docker compose --env-file .env.deploy -f compose.deploy.yaml up -d --build --wait
+docker compose --env-file .env.deploy -f compose.deploy.yaml ps
+docker compose --env-file .env.deploy -f compose.deploy.yaml logs --tail=50 edge api
+```
+
+- `/healthz` 是 API 存活检查，`/readyz` 检查 MySQL 和 Redis；两者只能在容器内部访问，Caddy 不对外提供探针。容器内可以用 `wget -qO- http://127.0.0.1:8080/readyz` 检查依赖。
+- `db/init` SQL 仅在空 MySQL 卷执行。升级现有库先备份并验证可还原，再执行未应用迁移；修改 env 文件不会改已有 MySQL 用户口令。MySQL 卷、Caddy 数据卷和签名密钥应单独备份；不要对公网栈执行 `down -v`。Redis 在隔离的数据网内，计数重启会清空，不需要备份。
+- 这是 **公网作品集演示**，不是收款商城：匿名会话不会替代真实账号，不填个人信息、不付款、不配送。单机部署没有高可用；开放后应跟踪日志、容量和异常请求。不要把真实业务数据放进这套数据库。
+
 ## 秒杀活动演示
 
 `POST /campaigns` 创建活动（本机演示管理接口），活动开始时间包含、结束时间不包含，使用 MySQL 的 UTC 时间判断。`POST /campaigns/:id/orders` 只接收 `buyer_id`，服务端从活动取 SKU，每单固定 1 件。
@@ -83,7 +131,7 @@ Invoke-RestMethod @params                    # 409 campaign_buyer_limit
 - `FLASH-KEYBOARD` 初始 10 件，是秒杀专用库存，普通下单接口不能购买。不同活动如果配置同一个 SKU，会共用这个库存池；限购按活动独立计算。
 - 同一买家的待确认订单占一个名额；已确认永久占用该活动的名额；后台成功释放过期订单时，同时恢复库存和名额。活动仍有效时，可以换新 Key 再抢；旧 Key 始终返回旧单。
 - 活动时间窗约束的是下单；已抢到的订单仍有独立的 15 分钟确认期限。请求在库存行锁上等待并跨过活动结束时间时，服务端会重新校时并回滚。未开始或已结束返回 `409 campaign_inactive`。
-- 账户仍是本地演示字段，没有真实登录和权限控制，也没有支付或公网部署配置。
+- 账户仍是本地演示字段，没有真实登录和权限控制，也不接真实支付。公网演示使用下文的访客部署栈。
 
 ## 下单幂等
 
@@ -115,7 +163,7 @@ go run ./cmd/api
 
 打开与 `STOREFRONT_PUBLIC_ORIGIN` 完全相同的地址（不含末尾斜杠的 Origin 配置）。网页通过 `POST /session` 创建匿名会话；抢购和「我的订单」仅使用该会话标识，不能切换买家，也不能读取或确认他人订单。Cookie 有效期 7 天；清除 Cookie、换浏览器配置或轮换签名密钥都不会继承旧身份，没有账号找回。不要将密钥提交到仓库；同一部署的实例需共享稳定的、随机生成的密钥。
 
-真正上线时，配置浏览器可访问的 HTTPS Origin 和终止 TLS 的反向代理（保留浏览器传来的 `Origin` 请求头）。HTTPS 使用 `Secure`、`HttpOnly` 的 host-only Cookie；HTTP 只允许回环演练。部署时用下述访客防刷和就绪探针；仍需完成 HTTPS 部署演练后再开放访问。
+真正上线时，配置浏览器可访问的 HTTPS Origin 和终止 TLS 的反向代理（保留浏览器传来的 `Origin` 请求头）。HTTPS 使用 `Secure`、`HttpOnly` 的 host-only Cookie；HTTP 只允许回环演练。部署时请用下述访客防刷、就绪探针和独立 Compose 栈。
 
 ### 访客防刷与健康检查
 

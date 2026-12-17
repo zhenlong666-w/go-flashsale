@@ -1,3 +1,6 @@
 /bin/
 *.exe
 .env
+.env.*
+!.env.deploy.example
+.rehearsal-ca.pem

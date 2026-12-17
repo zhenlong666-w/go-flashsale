@@ -1,0 +1,96 @@
+name: flashsale-deploy
+services:
+  edge:
+    image: ${FLASHSALE_CADDY_IMAGE:-caddy:2.11.9-alpine}
+    restart: unless-stopped
+    environment:
+      FLASHSALE_DOMAIN: ${FLASHSALE_DOMAIN:?set the storefront DNS hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_started
+    networks:
+      ingress:
+        gw_priority: 1
+      proxy:
+        ipv4_address: ${FLASHSALE_PROXY_IP:-172.30.231.2}
+  api:
+    build:
+      context: .
+      args:
+        GO_IMAGE: ${FLASHSALE_GO_IMAGE:-golang:1.27.5-alpine3.25}
+        API_BASE_IMAGE: ${FLASHSALE_API_BASE_IMAGE:-alpine:3.25}
+        GOPROXY: ${FLASHSALE_GO_PROXY:-https://proxy.golang.org,direct}
+    restart: unless-stopped
+    environment:
+      GIN_MODE: release
+      HTTP_ADDR: 0.0.0.0:8080
+      STOREFRONT_PUBLIC_ORIGIN: https://${FLASHSALE_DOMAIN:?set the storefront DNS hostname}
+      STOREFRONT_AUTO_ROUNDS: "1"
+      FLASHSALE_SESSION_KEY: ${FLASHSALE_SESSION_KEY:?generate 32 random bytes as 64 hex digits}
+      FLASHSALE_TRUSTED_PROXY_IP: ${FLASHSALE_PROXY_IP:-172.30.231.2}
+      MYSQL_DSN: flashsale:${FLASHSALE_DB_PASSWORD:?set a random hex MySQL user password}@tcp(mysql:3306)/flashsale?parseTime=true&timeout=3s
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 10s
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, -T, "2", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    networks: [proxy, data]
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${FLASHSALE_DB_ROOT_PASSWORD:?set a separate random hex MySQL root password}
+      MYSQL_DATABASE: flashsale
+      MYSQL_USER: flashsale
+      MYSQL_PASSWORD: ${FLASHSALE_DB_PASSWORD:?set a random hex MySQL user password}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h127.0.0.1 -u"$$MYSQL_USER" "$$MYSQL_DATABASE" -Nse "SELECT 1 FROM products LIMIT 1"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+  redis:
+    image: redis:8.10.2@sha256:6f81e8915c60b065a524e6967e0ad1c639ba6efa84d669f823683ea04d9150ee
+    restart: unless-stopped
+    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 64mb, --maxmemory-policy, noeviction]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks: [data]
+networks:
+  ingress:
+  proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${FLASHSALE_PROXY_SUBNET:-172.30.231.0/28}
+          # Reserve a dynamic range that does not include the static edge IP.
+          ip_range: ${FLASHSALE_PROXY_DYNAMIC_RANGE:-172.30.231.8/29}
+  data:
+    internal: true
+volumes:
+  mysql-data:
+  caddy-data:
+  caddy-config:

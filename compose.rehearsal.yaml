@@ -1,0 +1,11 @@
+# Use only as an override and always pass -p flashsale-rehearsal.
+services:
+  edge:
+    ports: !override
+      - "127.0.0.1:18443:443"
+    environment:
+      FLASHSALE_DOMAIN: localhost
+      FLASHSALE_TLS_DIRECTIVE: tls internal
+  api:
+    environment:
+      STOREFRONT_PUBLIC_ORIGIN: https://localhost:18443
