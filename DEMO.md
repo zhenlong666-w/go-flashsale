@@ -40,3 +40,17 @@ node deploy/verify-go-demo.mjs
 ### Go 服务为什么不能收到信号就退出？
 
 运行 `go test ./cmd/api -run '^TestServer' -v`（不需要 MySQL/Redis）。[真实 TCP 测试](cmd/api/server_test.go) 先让请求进入 handler，再模拟进程取消：worker 立即收到通知，已接请求仍能正常返回。超过宽限期的另一个用例会取消请求并关闭连接。[服务入口](cmd/api/server.go) 用两个 context 区分任务取消与 HTTP 收尾，再用 `WaitGroup` 等后台退出。单实例仍有重启间隙；订单能在重启后读回，靠的是 MySQL 持久化，不是 `WaitGroup`。
+
+### 秒杀还没卖完，为什么请求也会被拒绝？
+
+`TestLocalBurst` 除了报告客户端结果，还逐个读取两个 Go 实例的指标，与实际 HTTP 响应对账。售罄时看 `stock_unavailable`；还有库存但本机槽满或 Redis 共享额度用完时，分别看 `order_busy`、`order_rate_limited`。不同拒绝可能都是 `429`，只看 HTTP 状态不够。`created` 是新预占，`replayed` 是拿回同一笔订单，不代表又扣了一件库存，也不代表支付成交。
+
+在演练部署中，从 API 容器的回环地址读取（若 Compose 项目名不同，替换 `flashsale-rehearsal`）：
+
+```text
+docker compose --env-file .env.rehearsal -p flashsale-rehearsal -f compose.deploy.yaml -f compose.rehearsal.yaml exec -T api wget -qO- http://127.0.0.1:8080/internal/metrics/reservations
+```
+
+- 这是当前 API 进程启动以来的累计快照；想看某轮演示，前后各取一次并做差。仅统计完成处理的 `POST /campaigns/:id/orders`，不会计入普通结算、订单确认或浏览主页。多个实例各自统计，重启清零。
+- `latency_upper_ms` 是含上界的毫秒阈值，`latency_counts` 是**非累计**分桶次数；最后一桶超过最后一个阈值。分桶次数总和等于 `requests`。这是 API 内的处理时间，不包含 Caddy、网络或浏览器耗时，也不是单独的 MySQL 耗时。
+- API 仅信任实际回环连接，Caddy 对外返回 404。快照不含账号、SKU 或订单号，也未部署跨实例的历史监控或告警。

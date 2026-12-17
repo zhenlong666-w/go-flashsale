@@ -49,7 +49,8 @@ func TestLocalBurst(t *testing.T) {
 
 			type sample struct {
 				response
-				latency time.Duration
+				latency  time.Duration
+				instance int
 			}
 			start := make(chan struct{})
 			samples := make(chan sample, requests)
@@ -57,13 +58,14 @@ func TestLocalBurst(t *testing.T) {
 			ready.Add(requests)
 			for i := range requests {
 				done.Go(func() {
-					url, buyer := urls[i%len(urls)], firstBuyer+uint64(i)
+					instance := i % len(urls)
+					url, buyer := urls[instance], firstBuyer+uint64(i)
 					key := fmt.Sprintf("burst-%d", i)
 					ready.Done()
 					<-start
 					sent := time.Now()
 					got := reserveCampaign(client, url, campaign.ID, buyer, key)
-					samples <- sample{got, time.Since(sent)}
+					samples <- sample{got, time.Since(sent), instance}
 				})
 			}
 			ready.Wait()
@@ -74,9 +76,11 @@ func TestLocalBurst(t *testing.T) {
 			close(samples)
 
 			groups := map[string][]time.Duration{}
+			counts := [2]map[string]uint64{{}, {}}
 			for sample := range samples {
 				result := burstOutcome(sample.response)
 				groups[result] = append(groups[result], sample.latency)
+				counts[sample.instance][result]++
 				if result == "order_rate_limited" {
 					seconds, err := strconv.Atoi(sample.retryAfter)
 					if err != nil || seconds <= 0 || seconds > int(quotaWindow/time.Second) {
@@ -97,6 +101,15 @@ func TestLocalBurst(t *testing.T) {
 				}
 				slices.Sort(times)
 				t.Logf("%s: n=%d p50=%v p95=%v", outcome, len(times), percentile(times, 50), percentile(times, 95))
+			}
+			for i, url := range urls {
+				assertReservationMetrics(t, client, url, requests/len(urls), counts[i])
+			}
+			if tc.stock == requests && tc.redisQuota == 0 {
+				// Request 0 was created on instance 0. Replay it on instance 1.
+				expectResponse(t, reserveCampaign(client, urls[1], campaign.ID, firstBuyer, "burst-0"), http.StatusOK, "")
+				counts[1]["replayed"]++
+				assertReservationMetrics(t, client, urls[1], requests/len(urls)+1, counts[1])
 			}
 			created := len(groups["created"])
 			if created > tc.stock {
@@ -134,6 +147,37 @@ func TestLocalBurst(t *testing.T) {
 			assertStock(t, db, sku, int64(tc.stock-created), int64(created))
 		})
 	}
+}
+
+func assertReservationMetrics(t *testing.T, client *http.Client, url string, requests int, want map[string]uint64) {
+	t.Helper()
+	res, err := client.Get(url + "/internal/metrics/reservations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var stats struct {
+		Requests uint64            `json:"requests"`
+		Outcomes map[string]uint64 `json:"outcomes"`
+		Latency  []uint64          `json:"latency_counts"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&stats); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("%s metrics status=%d err=%v", url, res.StatusCode, err)
+	}
+	var outcomes, latency uint64
+	for outcome, got := range stats.Outcomes {
+		if got != want[outcome] {
+			t.Errorf("%s %s: service reported %d, client had %d", url, outcome, got, want[outcome])
+		}
+		outcomes += got
+	}
+	for _, count := range stats.Latency {
+		latency += count
+	}
+	if stats.Requests != uint64(requests) || outcomes != stats.Requests || latency != stats.Requests {
+		t.Errorf("%s requests=%d outcomes=%d histogram=%d, want %d each", url, stats.Requests, outcomes, latency, requests)
+	}
+	t.Logf("%s local metrics reconcile %d responses; latency buckets=%v", url, stats.Requests, stats.Latency)
 }
 
 func burstOutcome(got response) string {

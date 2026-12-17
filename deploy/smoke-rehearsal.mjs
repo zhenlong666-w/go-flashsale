@@ -65,6 +65,7 @@ assert.match(shell.body, /from '\.\/sellers\.mjs'/);
 assert.match((await expect(200, '/assets/sellers.mjs')).headers['content-type'], /javascript/);
 await expect(404, '/readyz');
 await expect(404, '/healthz');
+await expect(404, '/internal/metrics/reservations');
 await expect(401, '/orders');
 await expect(404, '/campaigns', { method: 'POST' });
 if (args.includes('--cancel')) await cancellationSmoke();

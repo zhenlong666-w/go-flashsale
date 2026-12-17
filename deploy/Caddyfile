@@ -9,8 +9,8 @@
 {$FLASHSALE_DOMAIN} {
 	{$FLASHSALE_TLS_DIRECTIVE}
 
-	@probes path /healthz /readyz
-	respond @probes 404
+	@internal path /healthz /readyz /internal /internal/*
+	respond @internal 404
 
 	reverse_proxy api:8080 {
 		header_up X-Flashsale-Client-IP {http.request.remote.host}

@@ -31,11 +31,14 @@ func New(service *order.Service, config Config) *gin.Engine {
 	visitors := config.Visitors
 	protectedRead, protectedWrite := visitors.require(false), visitors.require(true)
 	router := gin.New()
-	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/healthz", "/readyz"}}), gin.Recovery())
+	metrics := &reservationMetrics{}
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/healthz", "/readyz", reservationMetricsPath}}),
+		metrics.observe, gin.Recovery())
 	_ = router.SetTrustedProxies(nil)
 	router.RemoteIPHeaders = []string{ClientIPHeader}
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	router.GET("/readyz", readiness(config.Ready))
+	router.GET(reservationMetricsPath, metrics.read)
 	registerStorefrontPages(router)
 	api := router.Group("/")
 	visitorWrite := limitVisitor(nil, visitorRateKey, "visitor_write_limited")
@@ -105,7 +108,7 @@ func New(service *order.Service, config Config) *gin.Engine {
 		}
 		c.JSON(http.StatusOK, campaign)
 	})
-	api.POST("/campaigns/:id/orders", protectedWrite, visitorWrite, admitOrder, limitOrder, func(c *gin.Context) {
+	api.POST(reservationRoute, protectedWrite, visitorWrite, admitOrder, limitOrder, func(c *gin.Context) {
 		var req struct {
 			BuyerID uint64 `json:"buyer_id"`
 		}
@@ -251,4 +254,9 @@ func handleError(c *gin.Context, err error) {
 	}
 }
 
-func fail(c *gin.Context, status int, code string) { c.JSON(status, gin.H{"error": code}) }
+func fail(c *gin.Context, status int, code string) {
+	if isReservationRequest(c) {
+		c.Set(reservationErrorKey, code)
+	}
+	c.JSON(status, gin.H{"error": code})
+}

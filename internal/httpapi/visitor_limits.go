@@ -67,7 +67,8 @@ func rejectQuota(c *gin.Context, status int, code string, delay time.Duration) {
 	seconds := int64((delay + time.Second - 1) / time.Second)
 	c.Header("Retry-After", strconv.FormatInt(seconds, 10))
 	c.Header("Cache-Control", "no-store")
-	c.AbortWithStatusJSON(status, gin.H{"error": code})
+	c.Abort()
+	fail(c, status, code)
 }
 
 func readiness(check func(context.Context) error) gin.HandlerFunc {

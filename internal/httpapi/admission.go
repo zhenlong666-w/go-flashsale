@@ -20,7 +20,8 @@ func orderAdmission(capacity int) gin.HandlerFunc {
 			c.Next()
 		default:
 			c.Header("Retry-After", "1")
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "order_busy"})
+			c.Abort()
+			fail(c, http.StatusTooManyRequests, "order_busy")
 		}
 	}
 }
