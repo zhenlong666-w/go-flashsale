@@ -1,12 +1,14 @@
 package repository_test
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"flashsale/internal/order"
 	"flashsale/internal/repository"
@@ -132,9 +134,25 @@ func TestMySQLMerchantRounds(t *testing.T) {
 	if _, err := sb.OpenRound(ctx, other, listing.SKUID, req); !errors.Is(err, order.ErrMerchantProduct) {
 		t.Fatalf("non-owner regular listing: %v", err)
 	}
-	if _, err := sa.OpenRound(ctx, owner, listing.SKUID, req); !errors.Is(err, order.ErrMerchantRegularProduct) {
-		t.Fatalf("owner opened regular listing: %v", err)
-	}
+	t.Run("regular rejection does not wait for buyer inventory lock", func(t *testing.T) {
+		checkoutTx := db2.WithContext(t.Context()).Begin()
+		if checkoutTx.Error != nil {
+			t.Fatal(checkoutTx.Error)
+		}
+		defer checkoutTx.Rollback()
+		var sku string
+		if err := checkoutTx.Raw("SELECT sku_id FROM inventory WHERE sku_id=? FOR UPDATE", listing.SKUID).Row().Scan(&sku); err != nil {
+			t.Fatal(err)
+		}
+		attempt, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := sa.OpenRound(attempt, owner, listing.SKUID, req); !errors.Is(err, order.ErrMerchantRegularProduct) {
+			t.Fatalf("regular round must be rejected without waiting on inventory: %v", err)
+		}
+		if _, err := sa.OpenRound(attempt, other, listing.SKUID, req); !errors.Is(err, order.ErrMerchantProduct) {
+			t.Fatalf("regular product type leaked to another store: %v", err)
+		}
+	})
 	rows, err := sb.Products(ctx, owner)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("store catalog: %+v %v", rows, err)

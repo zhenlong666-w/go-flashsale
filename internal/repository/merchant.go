@@ -69,18 +69,22 @@ func merchantNotFound(err error) error {
 }
 
 func (r *MySQL) OpenMerchantRound(ctx context.Context, owner uint64, sku string, req order.MerchantRoundRequest) (order.Campaign, error) {
+	// Products cannot change owner or sale type. Reject ineligible SKUs
+	// with a nonlocking read, without exposing their type to other stores.
+	// Keep this outside the transaction: its read view must not predate an
+	// earlier round opener that is still holding the inventory lock.
+	var listing struct{ CampaignOnly bool }
+	err := r.db.WithContext(ctx).Table("products AS p").Select("i.campaign_only").
+		Joins("JOIN inventory AS i ON i.sku_id = p.sku_id").
+		Where("p.sku_id = ? AND p.merchant_id = ?", sku, owner).Take(&listing).Error
+	if err != nil {
+		return order.Campaign{}, merchantNotFound(err)
+	}
+	if !listing.CampaignOnly {
+		return order.Campaign{}, order.ErrMerchantRegularProduct
+	}
 	var campaign order.Campaign
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Scope before taking the inventory lock, even for a guessed SKU.
-		// Ownership is immutable. This read takes no transaction-wide snapshot:
-		// use a locking read so the following campaign check sees a prior winner.
-		var product struct {
-			SKUID string `gorm:"column:sku_id"`
-		}
-		if err := tx.Table("products").Select("sku_id").Clauses(clause.Locking{Strength: "SHARE"}).
-			Where("sku_id = ? AND merchant_id = ?", sku, owner).Take(&product).Error; err != nil {
-			return merchantNotFound(err)
-		}
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var stock order.Inventory
 		if err := tx.Table("inventory").Clauses(clause.Locking{Strength: "UPDATE"}).Where("sku_id = ?", sku).Take(&stock).Error; err != nil {
 			return err
