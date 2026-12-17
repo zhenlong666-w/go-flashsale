@@ -18,23 +18,34 @@ type Admission struct {
 }
 
 type Config struct {
-	Admission Admission
-	Visitors  *VisitorSessions // nil selects trusted local mode
+	Admission     Admission
+	Visitors      *VisitorSessions // nil selects trusted local mode
+	VisitorLimits VisitorLimits
+	Ready         func(context.Context) error
 }
 
 func New(service *order.Service, config Config) *gin.Engine {
 	visitors := config.Visitors
 	protectedRead, protectedWrite := visitors.require(false), visitors.require(true)
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/healthz", "/readyz"}}), gin.Recovery())
+	_ = router.SetTrustedProxies(nil)
+	router.RemoteIPHeaders = []string{ClientIPHeader}
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
-	router.POST("/session", visitors.bootstrap)
-	registerStorefrontAPI(router, service, protectedRead)
+	router.GET("/readyz", readiness(config.Ready))
 	registerStorefrontPages(router)
+	api := router.Group("/")
+	visitorWrite := limitVisitor(nil, visitorRateKey, "visitor_write_limited")
+	if visitors != nil {
+		api.Use(limitVisitor(config.VisitorLimits.Address, addressRateKey, "visitor_address_limited"))
+		visitorWrite = limitVisitor(config.VisitorLimits.Write, visitorRateKey, "visitor_write_limited")
+	}
+	api.POST("/session", visitors.bootstrap)
+	registerStorefrontAPI(api, service, protectedRead)
 	admitOrder := orderAdmission(config.Admission.MaxInFlight)
-	limitOrder := limitOrderRate(config.Admission.RateLimiter)
+	limitOrder := limitOrderRate(config.Admission.RateLimiter, visitors != nil)
 	if visitors == nil {
-		router.POST("/orders", admitOrder, limitOrder, func(c *gin.Context) {
+		api.POST("/orders", admitOrder, limitOrder, func(c *gin.Context) {
 			var req order.Request
 			if !bindBody(c, &req) {
 				return
@@ -43,7 +54,7 @@ func New(service *order.Service, config Config) *gin.Engine {
 				return service.Reserve(ctx, req, key)
 			})
 		})
-		router.POST("/campaigns", func(c *gin.Context) {
+		api.POST("/campaigns", func(c *gin.Context) {
 			var req order.CampaignRequest
 			if !bindBody(c, &req) {
 				return
@@ -58,7 +69,7 @@ func New(service *order.Service, config Config) *gin.Engine {
 			c.JSON(http.StatusCreated, campaign)
 		})
 	}
-	router.GET("/campaigns/:id", func(c *gin.Context) {
+	api.GET("/campaigns/:id", func(c *gin.Context) {
 		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 		if err != nil || id == 0 {
 			fail(c, http.StatusBadRequest, "invalid_campaign_id")
@@ -73,7 +84,7 @@ func New(service *order.Service, config Config) *gin.Engine {
 		}
 		c.JSON(http.StatusOK, campaign)
 	})
-	router.POST("/campaigns/:id/orders", protectedWrite, admitOrder, limitOrder, func(c *gin.Context) {
+	api.POST("/campaigns/:id/orders", protectedWrite, visitorWrite, admitOrder, limitOrder, func(c *gin.Context) {
 		var req struct {
 			BuyerID uint64 `json:"buyer_id"`
 		}
@@ -110,10 +121,10 @@ func New(service *order.Service, config Config) *gin.Engine {
 			c.JSON(http.StatusOK, res)
 		}
 	}
-	router.GET("/orders/:id", protectedRead, orderByID(service.Get))
-	router.POST("/orders/:id/confirm", protectedWrite, orderByID(service.Confirm))
+	api.GET("/orders/:id", protectedRead, orderByID(service.Get))
+	api.POST("/orders/:id/confirm", protectedWrite, visitorWrite, orderByID(service.Confirm))
 	if visitors == nil {
-		router.GET("/inventory/:sku", func(c *gin.Context) {
+		api.GET("/inventory/:sku", func(c *gin.Context) {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 			defer cancel()
 			stock, err := service.Inventory(ctx, c.Param("sku"))

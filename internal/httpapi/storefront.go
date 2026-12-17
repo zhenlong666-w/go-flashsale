@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerStorefrontAPI(router *gin.Engine, service *order.Service, protectedRead gin.HandlerFunc) {
+func registerStorefrontAPI(router *gin.RouterGroup, service *order.Service, protectedRead gin.HandlerFunc) {
 	router.GET("/products", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()

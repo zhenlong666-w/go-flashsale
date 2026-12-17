@@ -15,6 +15,9 @@ const art = {
   'FLASH-HEADSET': ['headset', `<path d="M77 95V70a53 53 0 0 1 106 0v25" stroke="currentColor" stroke-width="13" fill="none" stroke-linecap="round"/><rect x="67" y="74" width="34" height="47" rx="12" fill="currentColor"/><rect x="159" y="74" width="34" height="47" rx="12" fill="currentColor"/><path d="M96 84v26m68-26v26" stroke="#eacfd0" stroke-linecap="round" stroke-width="4"/>`],
 };
 const errors = {
+  visitor_address_limited: '同一网络请求太频繁，请稍后重试。',
+  visitor_write_limited: '操作太频繁，请稍后重试。',
+  visitor_guard_unavailable: '演示服务暂时不可用，请稍后重试。',
   visitor_session_required: '访客会话已失效，请刷新页面后再试。',
   origin_not_allowed: '当前地址不是配置的演示入口，请通过正式地址访问。',
   campaign_buyer_limit: '当前买家已经抢过这场活动，每场限购一件。',

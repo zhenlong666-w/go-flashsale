@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -15,7 +14,7 @@ type OrderRateLimiter interface {
 	RetryAfter(context.Context) (time.Duration, error)
 }
 
-func limitOrderRate(limiter OrderRateLimiter) gin.HandlerFunc {
+func limitOrderRate(limiter OrderRateLimiter, required bool) gin.HandlerFunc {
 	if limiter == nil {
 		return func(c *gin.Context) { c.Next() }
 	}
@@ -30,6 +29,10 @@ func limitOrderRate(limiter OrderRateLimiter) gin.HandlerFunc {
 			return
 		}
 		if err != nil {
+			if required {
+				rejectQuota(c, http.StatusServiceUnavailable, "visitor_guard_unavailable", time.Second)
+				return
+			}
 			// Do not take the store down when the shared quota is unavailable.
 			// The per-process channel and database transaction still apply.
 			now := time.Now()
@@ -40,9 +43,7 @@ func limitOrderRate(limiter OrderRateLimiter) gin.HandlerFunc {
 			return
 		}
 		if delay > 0 {
-			seconds := int64((delay + time.Second - 1) / time.Second)
-			c.Header("Retry-After", strconv.FormatInt(seconds, 10))
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "order_rate_limited"})
+			rejectQuota(c, http.StatusTooManyRequests, "order_rate_limited", delay)
 			return
 		}
 		c.Next()

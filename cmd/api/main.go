@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -96,7 +97,22 @@ func run() error {
 		}
 		rate = int(n)
 	}
-	admission := httpapi.Admission{MaxInFlight: maxInFlight}
+	if visitors != nil && (rate == 0 || maxInFlight == 0) {
+		return errors.New("visitor mode requires positive ORDER_MAX_IN_FLIGHT and ORDER_RATE_LIMIT")
+	}
+	var trustedProxy []string
+	if value := os.Getenv("FLASHSALE_TRUSTED_PROXY_IP"); value != "" {
+		ip, err := netip.ParseAddr(value)
+		if visitors == nil || err != nil || ip.IsUnspecified() || ip.Zone() != "" {
+			return errors.New("FLASHSALE_TRUSTED_PROXY_IP must be one exact proxy IP in visitor mode")
+		}
+		trustedProxy = []string{ip.Unmap().String()}
+	}
+	config := httpapi.Config{
+		Visitors:  visitors,
+		Admission: httpapi.Admission{MaxInFlight: maxInFlight},
+		Ready:     pool.PingContext,
+	}
 	if rate > 0 {
 		redisURL := os.Getenv("REDIS_URL")
 		if redisURL == "" {
@@ -115,12 +131,26 @@ func run() error {
 		opts.MaxRetries = -1
 		client := redis.NewClient(opts)
 		defer client.Close()
-		admission.RateLimiter = ratelimit.NewRedis(client, "flashsale:order-rate:v1", rate, time.Second)
+		config.Admission.RateLimiter = ratelimit.NewRedis(client, "flashsale:order-rate:v1", rate, time.Second)
+		if visitors != nil {
+			config.VisitorLimits.Address = ratelimit.NewKeyedRedis(client, "flashsale:public:address:v1:", 120, 10*time.Second)
+			config.VisitorLimits.Write = ratelimit.NewKeyedRedis(client, "flashsale:public:write:v1:", 6, 10*time.Second)
+			config.Ready = func(ctx context.Context) error {
+				if err := pool.PingContext(ctx); err != nil {
+					return err
+				}
+				return client.Ping(ctx).Err()
+			}
+		}
 	}
 
 	repo := repository.NewMySQL(db)
+	router := httpapi.New(order.NewService(repo), config)
+	if err := router.SetTrustedProxies(trustedProxy); err != nil {
+		return errors.New("invalid trusted proxy IP")
+	}
 	srv := &http.Server{
-		Addr: addr, Handler: httpapi.New(order.NewService(repo), httpapi.Config{Admission: admission, Visitors: visitors}),
+		Addr: addr, Handler: router,
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
