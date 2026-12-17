@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"flashsale/internal/httpapi"
 )
 
 // TestLocalBurst measures one synchronized client-side burst per scenario.
@@ -17,18 +20,29 @@ func TestLocalBurst(t *testing.T) {
 	if os.Getenv("FLASHSALE_LOAD_TEST") != "1" {
 		t.Skip("set FLASHSALE_LOAD_TEST=1 to run local burst measurements")
 	}
+	if os.Getenv("MYSQL_TEST_DSN") == "" {
+		t.Skip("set MYSQL_TEST_DSN to a local test database")
+	}
 	const requests = 100
+	const quotaWindow = 30 * time.Second
 	for _, tc := range []struct {
-		name  string
-		stock int
-		limit int
+		name       string
+		stock      int
+		localSlots int
+		redisQuota int
 	}{
-		{"all_stock_no_limit", requests, 0},
-		{"three_units_no_limit", 3, 0},
-		{"three_units_two_slots_per_instance", 3, 2},
+		{"all_stock_no_limit", requests, 0, 0},
+		{"three_units_no_limit", 3, 0, 0},
+		{"three_units_two_slots_per_instance", 3, 2, 0},
+		{"all_stock_shared_redis_quota", requests, 0, 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, client, urls := mysqlTestAPI(t, tc.limit)
+			cfg := httpapi.Config{Admission: httpapi.Admission{MaxInFlight: tc.localSlots}}
+			configs := [2]httpapi.Config{cfg, cfg}
+			if tc.redisQuota > 0 {
+				configs, _, _ = redisOrderQuota(t, tc.localSlots, tc.redisQuota, quotaWindow)
+			}
+			db, client, urls := mysqlTestAPIWithConfig(t, configs)
 			firstBuyer, sku := campaignFixtures(t, db, tc.stock)
 			now := dbNow(t, db)
 			campaign := createCampaign(t, client, urls[0], sku, now.Add(-time.Minute), now.Add(5*time.Minute))
@@ -63,13 +77,19 @@ func TestLocalBurst(t *testing.T) {
 			for sample := range samples {
 				result := burstOutcome(sample.response)
 				groups[result] = append(groups[result], sample.latency)
+				if result == "order_rate_limited" {
+					seconds, err := strconv.Atoi(sample.retryAfter)
+					if err != nil || seconds <= 0 || seconds > int(quotaWindow/time.Second) {
+						t.Errorf("invalid Redis Retry-After: %q", sample.retryAfter)
+					}
+				}
 				if result == "unexpected" {
 					t.Errorf("unexpected result: %+v", sample.response)
 				}
 			}
-			t.Logf("requests=%d instances=%d stock=%d slots_per_instance=%d wall=%v all_responses_per_second=%.0f",
-				requests, len(urls), tc.stock, tc.limit, elapsed.Round(time.Millisecond), requests/elapsed.Seconds())
-			for _, outcome := range []string{"created", "stock_unavailable", "order_busy"} {
+			t.Logf("requests=%d instances=%d stock=%d slots_per_instance=%d shared_quota=%d window=%v wall=%v all_responses_per_second=%.0f",
+				requests, len(urls), tc.stock, tc.localSlots, tc.redisQuota, quotaWindow, elapsed.Round(time.Millisecond), requests/elapsed.Seconds())
+			for _, outcome := range []string{"created", "stock_unavailable", "order_busy", "order_rate_limited"} {
 				times := groups[outcome]
 				if len(times) == 0 {
 					t.Logf("%s: n=0", outcome)
@@ -79,15 +99,37 @@ func TestLocalBurst(t *testing.T) {
 				t.Logf("%s: n=%d p50=%v p95=%v", outcome, len(times), percentile(times, 50), percentile(times, 95))
 			}
 			created := len(groups["created"])
-			if created > tc.stock || tc.limit == 0 && created != tc.stock {
-				t.Errorf("created=%d, stock=%d, limit=%d", created, tc.stock, tc.limit)
+			if created > tc.stock {
+				t.Errorf("created=%d exceeds available stock=%d", created, tc.stock)
 			}
-			if tc.limit == 0 && len(groups["order_busy"]) != 0 {
-				t.Error("order_busy returned with admission disabled")
+			if tc.localSlots == 0 {
+				if len(groups["order_busy"]) != 0 {
+					t.Error("order_busy returned with local admission disabled")
+				}
+				wantCreated := tc.stock
+				if tc.redisQuota > 0 {
+					wantCreated = tc.redisQuota // This scenario has enough stock for the whole burst.
+				}
+				if created != wantCreated {
+					t.Errorf("created=%d, want %d", created, wantCreated)
+				}
 			}
-			var count int64
-			if err := db.Table("orders").Where("campaign_id = ? AND status = 'PENDING'", campaign.ID).Count(&count).Error; err != nil || count != int64(created) {
-				t.Errorf("pending orders=%d, want %d: %v", count, created, err)
+			wantRedisRejected := 0
+			if tc.redisQuota > 0 {
+				wantRedisRejected = requests - tc.redisQuota
+			}
+			if got := len(groups["order_rate_limited"]); got != wantRedisRejected {
+				t.Errorf("Redis rejections=%d, want %d", got, wantRedisRejected)
+			}
+			for _, status := range []string{"all", "PENDING"} {
+				query := db.Table("orders").Where("campaign_id = ?", campaign.ID)
+				if status != "all" {
+					query = query.Where("status = ?", status)
+				}
+				var count int64
+				if err := query.Count(&count).Error; err != nil || count != int64(created) {
+					t.Errorf("%s orders=%d, want %d: %v", status, count, created, err)
+				}
 			}
 			assertStock(t, db, sku, int64(tc.stock-created), int64(created))
 		})
@@ -108,7 +150,7 @@ func burstOutcome(got response) string {
 		return "unexpected"
 	}
 	if (got.status == http.StatusConflict && detail.Error == "stock_unavailable") ||
-		(got.status == http.StatusTooManyRequests && detail.Error == "order_busy") {
+		(got.status == http.StatusTooManyRequests && (detail.Error == "order_busy" || detail.Error == "order_rate_limited")) {
 		return detail.Error
 	}
 	return "unexpected"

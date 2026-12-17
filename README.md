@@ -293,23 +293,24 @@ go test -count=1 -v ./...
 
 ## 本机压测
 
-用和验收测试相同的 `MYSQL_TEST_DSN`，无需手动启动 API 或改演示库存。测试在本机启动两个 HTTP 服务、各用独立连接池，共享 Docker MySQL；每组同时放行 100 个不同买家的请求，结束后清理测试数据。
+沿用验收测试的 `MYSQL_TEST_DSN` 和 `REDIS_TEST_URL`（未设 Redis 时只跳过最后一组）。测试自己启动两个本机 HTTP 实例，各用独立 MySQL 连接池；Redis 场景还使用各自的 Redis 客户端、共享同一个临时额度键。每组通过 Go 的 goroutine 和起跑 channel 同时放行 100 个不同买家的请求，最后核对 MySQL 订单数及可售、预占库存，再清理临时数据。无需启动商城 API，也不会改演示商品库存。
 
 ```powershell
 $env:FLASHSALE_LOAD_TEST = '1'
-go test -count=1 -run '^TestLocalBurst$' -v ./internal/repository
+go test -count=3 -run '^TestLocalBurst$' -v ./internal/repository
 Remove-Item Env:FLASHSALE_LOAD_TEST
 ```
 
-一次本机实测（Windows + Docker Desktop，P95 为客户端视角，毫秒取整）：
+2026-12-17 本机实测（Windows + Docker Desktop，MySQL 8.4.11、Redis 8.10.2；取三轮中第一轮，格子为响应数 / 客户端 P95，毫秒取整）：
 
-| 库存 / 每实例并发名额 | 成功 201 / P95 | 售罄 409 / P95 | 入场拒绝 429 / P95 |
-| --- | ---: | ---: | ---: |
-| 100 件 / 不限 | 100 / 2147 ms | 0 / — | 0 / — |
-| 3 件 / 不限 | 3 / 109 ms | 97 / 216 ms | 0 / — |
-| 3 件 / 2 名额 | 3 / 78 ms | 1 / 84 ms | 96 / 14 ms |
+| 库存 / 保护配置 | 已预占 201 | 售罄 409 | channel 忙 429 | Redis 额度 429 |
+| --- | ---: | ---: | ---: | ---: |
+| 100 件 / 无 | 100 / 1538 ms | 0 / — | 0 / — | 0 / — |
+| 3 件 / 无 | 3 / 62 ms | 97 / 104 ms | 0 / — | 0 / — |
+| 3 件 / 每实例 2 槽 | 3 / 51 ms | 1 / 55 ms | 96 / 8 ms | 0 / — |
+| 100 件 / 双实例共享 12 次 / 30 秒 | 12 / 268 ms | 0 / — | 0 / — | 88 / 82 ms |
 
-这些是一次突发测试的结果，不是持续吞吐或生产容量。测试输出的 `all_responses_per_second` 包含 409 和 429，不能当作成功订单 QPS。低并发上限在第三组让绝大部分请求未进数据库；但上限过低也可能在仍有库存时拒绝请求，不能只看响应快不快。
+`order_busy` 是本进程槽位已满，`order_rate_limited` 是所有实例的共享窗口已满。最后一组即使还剩 88 件也会拒绝，限流是在控请求量，不是在判库存；数据库事务仍负责不超卖。测试是短时突发，样本 P95 会波动，不代表生产容量；`all_responses_per_second` 包含 409/429，201 也只是预占成功，不能当作成交 QPS。
 
 ## 先读这三处
 

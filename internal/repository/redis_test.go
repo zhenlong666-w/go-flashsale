@@ -19,44 +19,11 @@ import (
 )
 
 func TestRedisSharedOrderLimit(t *testing.T) {
-	url := os.Getenv("REDIS_TEST_URL")
-	if url == "" || os.Getenv("MYSQL_TEST_DSN") == "" {
-		t.Skip("set REDIS_TEST_URL and MYSQL_TEST_DSN to run the two-instance integration test")
+	if os.Getenv("MYSQL_TEST_DSN") == "" {
+		t.Skip("set MYSQL_TEST_DSN to a local test database")
 	}
-	clients := [2]*redis.Client{}
-	configs := [2]httpapi.Config{}
-	var tag [12]byte
-	if _, err := rand.Read(tag[:]); err != nil {
-		t.Fatal(err)
-	}
-	key := fmt.Sprintf("flashsale:test:order-rate:%x", tag)
 	const window = 4 * time.Second
-	for i := range clients {
-		opts, err := redis.ParseURL(url)
-		if err != nil {
-			t.Fatal("invalid REDIS_TEST_URL")
-		}
-		opts.ContextTimeoutEnabled = true
-		opts.MaxRetries = -1
-		opts.DialerRetries = 1
-		rc := redis.NewClient(opts)
-		clients[i] = rc
-		t.Cleanup(func() { _ = rc.Close() })
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		err = rc.Ping(ctx).Err()
-		cancel()
-		if err != nil {
-			t.Fatalf("ping Redis: %v", err)
-		}
-		configs[i].Admission = httpapi.Admission{MaxInFlight: 16, RateLimiter: ratelimit.NewRedis(rc, key, 2, window)}
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if err := clients[1].Del(ctx, key).Err(); err != nil {
-			t.Errorf("delete test quota: %v", err)
-		}
-	})
+	configs, clients, key := redisOrderQuota(t, 16, 2, window)
 	db, client, servers := mysqlTestAPIWithConfig(t, configs)
 	buyer, skus := fixtures(t, db, 10)
 	campaignBuyer, campaignSKU := campaignFixtures(t, db, 2)
@@ -127,6 +94,49 @@ func TestRedisSharedOrderLimit(t *testing.T) {
 	assertOrderCount(t, db, buyer, 2)
 	assertStock(t, db, skus[0], 8, 1, 1)
 	t.Log("window expired and admitted campaign order; unavailable Redis connection still returned the original idempotent order")
+}
+
+// Each pair uses independent connections but shares just one isolated Redis key.
+func redisOrderQuota(t *testing.T, maxInFlight, limit int, window time.Duration) ([2]httpapi.Config, [2]*redis.Client, string) {
+	t.Helper()
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		t.Skip("set REDIS_TEST_URL to an isolated test Redis")
+	}
+	clients := [2]*redis.Client{}
+	configs := [2]httpapi.Config{}
+	var tag [12]byte
+	if _, err := rand.Read(tag[:]); err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("flashsale:test:order-rate:%x", tag)
+	for i := range clients {
+		opts, err := redis.ParseURL(url)
+		if err != nil {
+			t.Fatal("invalid REDIS_TEST_URL")
+		}
+		opts.ContextTimeoutEnabled = true
+		opts.MaxRetries = -1
+		opts.DialerRetries = 1
+		rc := redis.NewClient(opts)
+		clients[i] = rc
+		t.Cleanup(func() { _ = rc.Close() })
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err = rc.Ping(ctx).Err()
+		cancel()
+		if err != nil {
+			t.Fatalf("ping Redis: %v", err)
+		}
+		configs[i].Admission = httpapi.Admission{MaxInFlight: maxInFlight, RateLimiter: ratelimit.NewRedis(rc, key, limit, window)}
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := clients[1].Del(ctx, key).Err(); err != nil {
+			t.Errorf("delete test quota: %v", err)
+		}
+	})
+	return configs, clients, key
 }
 
 func assertRateLimited(t *testing.T, got response) {
