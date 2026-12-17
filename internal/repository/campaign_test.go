@@ -15,29 +15,14 @@ import (
 )
 
 func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, second string) {
-	create := func(t *testing.T, sku string, start, end time.Time) order.Campaign {
-		t.Helper()
-		resp := postJSON(client, first+"/campaigns", order.CampaignRequest{SKUID: sku, StartsAt: start, EndsAt: end})
-		var campaign order.Campaign
-		if resp.err != nil || resp.status != http.StatusCreated {
-			t.Fatalf("create campaign: %+v", resp)
-		}
-		if err := json.Unmarshal([]byte(resp.body), &campaign); err != nil || campaign.ID == 0 || campaign.SKUID != sku || !campaign.StartsAt.Equal(start.Truncate(time.Microsecond)) || !campaign.EndsAt.Equal(end.Truncate(time.Microsecond)) {
-			t.Fatalf("invalid campaign: %+v, %v", campaign, err)
-		}
-		return campaign
-	}
-	attempt := func(url string, campaign, buyer uint64, key ...string) response {
-		return postJSON(client, fmt.Sprintf("%s/campaigns/%d/orders", url, campaign), map[string]uint64{"buyer_id": buyer}, key...)
-	}
 	t.Run("only accepts orders during campaign window", func(t *testing.T) {
 		buyer, sku := campaignFixtures(t, db, 3)
 		now := dbNow(t, db)
-		future := create(t, sku, now.Add(time.Minute), now.Add(2*time.Minute))
-		ended := create(t, sku, now.Add(-2*time.Minute), now.Add(-time.Minute))
-		expectResponse(t, attempt(first, future.ID, buyer), 409, "campaign_inactive")
-		expectResponse(t, attempt(second, ended.ID, buyer), 409, "campaign_inactive")
-		expectResponse(t, attempt(first, uint64(1)<<63, buyer), 404, "campaign_not_found")
+		future := createCampaign(t, client, first, sku, now.Add(time.Minute), now.Add(2*time.Minute))
+		ended := createCampaign(t, client, first, sku, now.Add(-2*time.Minute), now.Add(-time.Minute))
+		expectResponse(t, reserveCampaign(client, first, future.ID, buyer), 409, "campaign_inactive")
+		expectResponse(t, reserveCampaign(client, second, ended.ID, buyer), 409, "campaign_inactive")
+		expectResponse(t, reserveCampaign(client, first, uint64(1)<<63, buyer), 404, "campaign_not_found")
 		expectResponse(t, reserve(client, first, buyer, []order.Item{{SKUID: sku, Quantity: 1}}), 409, "stock_unavailable")
 		_, regular := fixtures(t, db, 1)
 		expectResponse(t, postJSON(client, first+"/campaigns", order.CampaignRequest{
@@ -55,8 +40,8 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 	t.Run("same buyer with distinct keys only gets one unit across instances", func(t *testing.T) {
 		buyer, sku := campaignFixtures(t, db, 10)
 		now := dbNow(t, db)
-		campaign := create(t, sku, now.Add(-time.Minute), now.Add(time.Minute))
-		other := create(t, sku, now.Add(-time.Minute), now.Add(time.Minute))
+		campaign := createCampaign(t, client, first, sku, now.Add(-time.Minute), now.Add(time.Minute))
+		other := createCampaign(t, client, first, sku, now.Add(-time.Minute), now.Add(time.Minute))
 		type result struct {
 			response
 			key string
@@ -70,7 +55,7 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 				<-start
 				url := []string{first, second}[i%2]
 				key := fmt.Sprintf("campaign-%d", i)
-				results <- result{attempt(url, campaign.ID, buyer, key), key}
+				results <- result{reserveCampaign(client, url, campaign.ID, buyer, key), key}
 			})
 		}
 		close(start)
@@ -96,24 +81,24 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 		assertStock(t, db, sku, 9, 1)
 		assertOrderCount(t, db, buyer, 1)
 		expectResponse(t, confirm(client, first, res.ID), 200, "")
-		replay := attempt(second, campaign.ID, buyer, winner.key)
+		replay := reserveCampaign(client, second, campaign.ID, buyer, winner.key)
 		expectResponse(t, replay, 200, "")
 		var repeated order.Reservation
 		if err := json.Unmarshal([]byte(replay.body), &repeated); err != nil || repeated.ID != res.ID || repeated.Status != order.Confirmed {
 			t.Fatalf("campaign replay: %+v, %v", repeated, err)
 		}
-		expectResponse(t, attempt(second, campaign.ID, buyer, "different-key"), 409, "campaign_buyer_limit")
-		expectResponse(t, attempt(first, other.ID, buyer, winner.key), 409, "idempotency_conflict")
+		expectResponse(t, reserveCampaign(client, second, campaign.ID, buyer, "different-key"), 409, "campaign_buyer_limit")
+		expectResponse(t, reserveCampaign(client, first, other.ID, buyer, winner.key), 409, "idempotency_conflict")
 		expectResponse(t, reserve(client, second, buyer, res.Items, winner.key), 409, "idempotency_conflict")
-		createdOrder(t, attempt(first, other.ID, buyer, "new-campaign"))
+		createdOrder(t, reserveCampaign(client, first, other.ID, buyer, "new-campaign"))
 		assertStock(t, db, sku, 8, 1, 1)
 	})
 	t.Run("buyers compete for last unit and expiration restores quota and stock", func(t *testing.T) {
 		buyer, sku := campaignFixtures(t, db, 1)
 		now := dbNow(t, db)
-		campaign := create(t, sku, now.Add(-time.Minute), now.Add(time.Minute))
-		firstOrder := createdOrder(t, attempt(first, campaign.ID, buyer, "first-key"))
-		expectResponse(t, attempt(second, campaign.ID, buyer+1, "waiting"), 409, "stock_unavailable")
+		campaign := createCampaign(t, client, first, sku, now.Add(-time.Minute), now.Add(time.Minute))
+		firstOrder := createdOrder(t, reserveCampaign(client, first, campaign.ID, buyer, "first-key"))
+		expectResponse(t, reserveCampaign(client, second, campaign.ID, buyer+1, "waiting"), 409, "stock_unavailable")
 		expire := func(id uint64) {
 			t.Helper()
 			if err := db.Exec("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) WHERE id = ?", id).Error; err != nil {
@@ -125,24 +110,24 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 			assertStock(t, db, sku, 1, 0)
 		}
 		expire(firstOrder.ID)
-		replay := attempt(second, campaign.ID, buyer, "first-key")
+		replay := reserveCampaign(client, second, campaign.ID, buyer, "first-key")
 		expectResponse(t, replay, 200, "")
 		var res order.Reservation
 		if err := json.Unmarshal([]byte(replay.body), &res); err != nil || res.ID != firstOrder.ID || res.Status != order.Expired {
 			t.Fatalf("expired replay: %+v, %v", res, err)
 		}
-		replacement := createdOrder(t, attempt(second, campaign.ID, buyer, "fresh-key"))
+		replacement := createdOrder(t, reserveCampaign(client, second, campaign.ID, buyer, "fresh-key"))
 		if replacement.ID == firstOrder.ID {
 			t.Fatal("expected a different order")
 		}
 		expire(replacement.ID)
-		createdOrder(t, attempt(second, campaign.ID, buyer+1, "waiting"))
+		createdOrder(t, reserveCampaign(client, second, campaign.ID, buyer+1, "waiting"))
 		assertStock(t, db, sku, 0, 1)
 	})
 	t.Run("request waiting on inventory is rejected if campaign ends", func(t *testing.T) {
 		buyer, sku := campaignFixtures(t, db, 1)
 		now := dbNow(t, db)
-		campaign := create(t, sku, now.Add(-time.Minute), now.Add(800*time.Millisecond))
+		campaign := createCampaign(t, client, first, sku, now.Add(-time.Minute), now.Add(800*time.Millisecond))
 		tx := db.Begin()
 		if tx.Error != nil {
 			t.Fatal(tx.Error)
@@ -153,7 +138,7 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 			t.Fatalf("lock SKU %s: %s, %v", sku, locked, err)
 		}
 		result := make(chan response, 1)
-		go func() { result <- attempt(second, campaign.ID, buyer, "at-end") }()
+		go func() { result <- reserveCampaign(client, second, campaign.ID, buyer, "at-end") }()
 		select {
 		case got := <-result:
 			t.Fatalf("request did not wait on the inventory: %+v", got)
@@ -166,6 +151,23 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 		assertStock(t, db, sku, 1, 0)
 		assertOrderCount(t, db, buyer, 0)
 	})
+}
+
+func createCampaign(t *testing.T, client *http.Client, url, sku string, start, end time.Time) order.Campaign {
+	t.Helper()
+	resp := postJSON(client, url+"/campaigns", order.CampaignRequest{SKUID: sku, StartsAt: start, EndsAt: end})
+	var campaign order.Campaign
+	if resp.err != nil || resp.status != http.StatusCreated {
+		t.Fatalf("create campaign: %+v", resp)
+	}
+	if err := json.Unmarshal([]byte(resp.body), &campaign); err != nil || campaign.ID == 0 || campaign.SKUID != sku || !campaign.StartsAt.Equal(start.Truncate(time.Microsecond)) || !campaign.EndsAt.Equal(end.Truncate(time.Microsecond)) {
+		t.Fatalf("invalid campaign: %+v, %v", campaign, err)
+	}
+	return campaign
+}
+
+func reserveCampaign(client *http.Client, url string, campaign, buyer uint64, key ...string) response {
+	return postJSON(client, fmt.Sprintf("%s/campaigns/%d/orders", url, campaign), map[string]uint64{"buyer_id": buyer}, key...)
 }
 
 func campaignFixtures(t *testing.T, db *gorm.DB, quantity int) (uint64, string) {

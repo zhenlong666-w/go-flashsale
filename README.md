@@ -103,12 +103,28 @@ go test -count=1 -v ./...
 - 两个服务并发收到同一 Key，断言只创建一笔订单；再验证改请求内容冲突、缺货回滚不消耗 Key。
 - 同一用户发 24 个不同 Key 到两个实例，断言 `1 × 201`、`23 × 409 campaign_buyer_limit`；验证过期后释放名额、普通下单不能绕开活动、库存锁等待跨过活动结束时间时回滚。
 
+## 本机压测
+
+用和验收测试相同的 `MYSQL_TEST_DSN`，无需手动启动 API 或改演示库存。测试在本机启动两个 HTTP 服务、各用独立连接池，共享 Docker MySQL；每组同时放行 100 个不同买家的请求，结束后清理测试数据。
+
+```powershell
+$env:FLASHSALE_LOAD_TEST = '1'
+go test -count=1 -run '^TestLocalBurst$' -v ./internal/repository
+Remove-Item Env:FLASHSALE_LOAD_TEST
+```
+
+一次本机实测（Windows + Docker Desktop，P95 为客户端视角，毫秒取整）：
+
+| 库存 / 每实例并发名额 | 成功 201 / P95 | 售罄 409 / P95 | 入场拒绝 429 / P95 |
+| --- | ---: | ---: | ---: |
+| 100 件 / 不限 | 100 / 2147 ms | 0 / — | 0 / — |
+| 3 件 / 不限 | 3 / 109 ms | 97 / 216 ms | 0 / — |
+| 3 件 / 2 名额 | 3 / 78 ms | 1 / 84 ms | 96 / 14 ms |
+
+这些是一次突发测试的结果，不是持续吞吐或生产容量。测试输出的 `all_responses_per_second` 包含 409 和 429，不能当作成功订单 QPS。低并发上限在第三组让绝大部分请求未进数据库；但上限过低也可能在仍有库存时拒绝请求，不能只看响应快不快。
+
 ## 先读这三处
 
 1. `internal/httpapi/router.go`：读取参数、管理请求超时、将业务错误映射为 HTTP 状态。
 2. `internal/order/service.go`：校验数量并合并重复 SKU，然后排序，以固定顺序更新库存。
-3. `internal/repository/mysql.go`：用带 `available >= ?` 条件的更新预占库存，检查影响行数，订单和明细与预占在同一事务提交。Go 里没有用全局锁挡住并发。
-
-## 下一步
-
-- 加入可复现的本机压测，分别统计成功、售罄和入场拒绝。
+3. `internal/repository/mysql.go`：用带 `available >= ?` 条件的更新预占库存，检查影响行数，订单和明细与预占在同一事务提交。库存和限购的一致性由数据库保证，不依赖 Go 进程内的锁；`internal/httpapi/admission.go` 的 channel 只用来拒绝超出并发名额的流量。

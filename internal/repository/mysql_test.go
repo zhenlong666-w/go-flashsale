@@ -27,44 +27,17 @@ import (
 )
 
 func TestMySQLReservation(t *testing.T) {
-	dsn := os.Getenv("MYSQL_TEST_DSN")
-	if dsn == "" {
-		t.Skip("set MYSQL_TEST_DSN to a local demo/test database initialized with db/init SQL migrations")
-	}
-	gin.SetMode(gin.TestMode)
-	oldWriter := gin.DefaultWriter
-	gin.DefaultWriter = io.Discard
-	t.Cleanup(func() { gin.DefaultWriter = oldWriter })
-
-	open := func() (*gorm.DB, *httptest.Server) {
-		t.Helper()
-		db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		pool, err := db.DB()
-		if err != nil {
-			t.Fatal(err)
-		}
-		pool.SetMaxOpenConns(16)
-		t.Cleanup(func() { _ = pool.Close() })
-		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), 0))
-		t.Cleanup(server.Close)
-		return db, server
-	}
-	db, first := open()
-	_, second := open()
-	client := &http.Client{Timeout: 12 * time.Second}
-	t.Cleanup(client.CloseIdleConnections)
-	verifyIdempotency(t, db, client, first.URL, second.URL)
-	verifyCampaigns(t, db, client, first.URL, second.URL)
+	db, client, urls := mysqlTestAPI(t, 0)
+	first, second := urls[0], urls[1]
+	verifyIdempotency(t, db, client, first, second)
+	verifyCampaigns(t, db, client, first, second)
 
 	t.Run("100 requests across two API instances compete for one unit", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 1)
 		start := make(chan struct{})
 		results := make(chan response, 100)
 		var group sync.WaitGroup
-		servers := []string{first.URL, second.URL}
+		servers := []string{first, second}
 		for i := range 100 {
 			group.Go(func() {
 				<-start
@@ -98,7 +71,7 @@ func TestMySQLReservation(t *testing.T) {
 
 	t.Run("second SKU shortage rolls back the first reservation", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 2, 0)
-		result := reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[1], Quantity: 1}, {SKUID: skus[0], Quantity: 2}})
+		result := reserve(client, first, buyer, []order.Item{{SKUID: skus[1], Quantity: 1}, {SKUID: skus[0], Quantity: 2}})
 		if result.err != nil || result.status != http.StatusConflict || !strings.Contains(result.body, "stock_unavailable") {
 			t.Fatalf("expected stock conflict, got %+v", result)
 		}
@@ -108,7 +81,7 @@ func TestMySQLReservation(t *testing.T) {
 	})
 	t.Run("concurrent confirmation and sweep move reserved stock only once", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 1)
-		res := createdOrder(t, reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}}))
+		res := createdOrder(t, reserve(client, first, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}}))
 		repo := repository.NewMySQL(db)
 		ctx := t.Context()
 		start := make(chan struct{})
@@ -122,9 +95,9 @@ func TestMySQLReservation(t *testing.T) {
 					}
 					return
 				}
-				server := first.URL
+				server := first
 				if i%4 == 3 {
-					server = second.URL
+					server = second
 				}
 				got := confirm(client, server, res.ID)
 				if got.err != nil || got.status != http.StatusOK || !strings.Contains(got.body, order.Confirmed) {
@@ -139,11 +112,11 @@ func TestMySQLReservation(t *testing.T) {
 
 	t.Run("late confirmation is rejected and a fresh worker restores stock", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 1, 2)
-		res := createdOrder(t, reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}, {SKUID: skus[1], Quantity: 2}}))
+		res := createdOrder(t, reserve(client, first, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}, {SKUID: skus[1], Quantity: 2}}))
 		if err := db.Exec("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?", res.ID).Error; err != nil {
 			t.Fatal(err)
 		}
-		got := confirm(client, second.URL, res.ID)
+		got := confirm(client, second, res.ID)
 		if got.err != nil || got.status != http.StatusConflict || !strings.Contains(got.body, "order_expired") {
 			t.Fatalf("late confirmation: %+v", got)
 		}
@@ -175,7 +148,7 @@ func TestMySQLReservation(t *testing.T) {
 
 	t.Run("confirmation blocked on row lock cannot confirm after deadline", func(t *testing.T) {
 		buyer, skus := fixtures(t, db, 1)
-		res := createdOrder(t, reserve(client, first.URL, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}}))
+		res := createdOrder(t, reserve(client, first, buyer, []order.Item{{SKUID: skus[0], Quantity: 1}}))
 		if err := db.Exec("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) + INTERVAL 600000 MICROSECOND WHERE id = ?", res.ID).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +162,7 @@ func TestMySQLReservation(t *testing.T) {
 			t.Fatalf("lock order %d: got %d, %v", res.ID, lockedID, err)
 		}
 		result := make(chan response, 1)
-		go func() { result <- confirm(client, second.URL, res.ID) }()
+		go func() { result <- confirm(client, second, res.ID) }()
 		select {
 		case got := <-result:
 			t.Fatalf("confirmation did not wait for the lock: %+v", got)
@@ -204,6 +177,41 @@ func TestMySQLReservation(t *testing.T) {
 		}
 		assertStock(t, db, skus[0], 0, 1)
 	})
+}
+
+func mysqlTestAPI(t *testing.T, maxInFlight int) (*gorm.DB, *http.Client, [2]string) {
+	t.Helper()
+	dsn := os.Getenv("MYSQL_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set MYSQL_TEST_DSN to a local demo/test database initialized with db/init SQL migrations")
+	}
+	gin.SetMode(gin.TestMode)
+	oldWriter := gin.DefaultWriter
+	gin.DefaultWriter = io.Discard
+	t.Cleanup(func() { gin.DefaultWriter = oldWriter })
+
+	open := func() (*gorm.DB, *httptest.Server) {
+		t.Helper()
+		db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool.SetMaxOpenConns(20)
+		pool.SetMaxIdleConns(10)
+		t.Cleanup(func() { _ = pool.Close() })
+		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), maxInFlight))
+		t.Cleanup(server.Close)
+		return db, server
+	}
+	db, first := open()
+	_, second := open()
+	client := &http.Client{Timeout: 12 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	return db, client, [2]string{first.URL, second.URL}
 }
 
 func createdOrder(t *testing.T, result response) order.Reservation {
