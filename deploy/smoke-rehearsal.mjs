@@ -60,6 +60,7 @@ await expect(401, '/orders');
 await expect(404, '/campaigns', { method: 'POST' });
 if (args.includes('--cancel')) await cancellationSmoke();
 else if (args.includes('--checkout')) await checkoutSmoke();
+else if (args.includes('--history')) await checkoutHistorySmoke();
 else if (args.includes('--merchant')) await merchantSmoke();
 else if (args.includes('--accounts')) await accountsSmoke();
 else await orderSmoke();
@@ -362,4 +363,46 @@ async function cancellationSmoke() {
     for (const field of ['available', 'reserved', 'sold']) assert.equal(stock[field], p[field]);
   }
   console.log('HTTPS cancellation verified: cross-origin and cross-buyer rejection, two-SKU stock restoration, idempotent cancellation and checkout replay.');
+}
+
+async function checkoutHistorySmoke() {
+  const path = '/checkout/orders';
+  async function buyer() {
+    const session = await expect(200, '/session', { method: 'POST' });
+    return { cookie: secureCookie(session, '__Host-flashsale_visitor'), scope: JSON.parse(session.body).scope };
+  }
+  const a = await buyer();
+  const b = await buyer();
+  const products = JSON.parse((await expect(200, '/products')).body);
+  const p = products.find((product) => product.sku_id.startsWith('SHOP-') && !product.campaign_only && product.available >= 5);
+  assert.ok(p, 'Run the history smoke against rehearsal inventory with at least 5 units.');
+  async function create(identity) {
+    const items = [{ sku_id: p.sku_id, quantity: 1, expected_price_cents: p.price_cents }];
+    const res = await expect(201, path, { ...identity, method: 'POST', key: randomUUID(), json: { items } });
+    return JSON.parse(res.body);
+  }
+  const first = await create(a);
+  const foreign = await create(b);
+  const second = await create(a);
+  const third = await create(a);
+  const cancelled = JSON.parse((await expect(200, `${path}/${first.id}/cancel`, { ...a, method: 'POST' })).body);
+  const cursorHeader = 'x-checkout-next-before';
+  const page1 = await expect(200, `${path}?limit=2`, a);
+  assert.deepEqual(JSON.parse(page1.body).map((o) => o.id), [third.id, second.id]);
+  assert.equal(page1.headers[cursorHeader], String(second.id));
+  const fourth = await create(a);
+  // An intervening higher ID must not shift the next page as OFFSET would.
+  const page2 = await expect(200, `${path}?limit=2&before=${page1.headers[cursorHeader]}`, a);
+  assert.deepEqual(JSON.parse(page2.body), [cancelled]);
+  assert.equal(page2.headers[cursorHeader], undefined);
+  const filtered = await expect(200, `${path}?limit=1&status=cancelled`, a);
+  assert.deepEqual(JSON.parse(filtered.body), [cancelled]);
+  assert.equal(filtered.headers[cursorHeader], undefined);
+  const other = await expect(200, `${path}?limit=2&before=${page1.headers[cursorHeader]}`, b);
+  assert.deepEqual(JSON.parse(other.body).map((o) => o.id), [foreign.id]);
+  assert.deepEqual(JSON.parse((await expect(200, path, a)).body).map((o) => o.id), [fourth.id, third.id, second.id, first.id]);
+  for (const query of ['status=unknown', 'before=0', 'before=18446744073709551616', 'limit=0', 'limit=31', 'limit=1&limit=2', 'buyer_id=42']) {
+    assert.equal(JSON.parse((await expect(400, `${path}?${query}`, a)).body).error, 'invalid_request');
+  }
+  console.log('HTTPS order history verified: filters, stable cursor after intervening insert, buyer isolation, wire compatibility, and invalid parameters.');
 }

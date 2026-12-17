@@ -105,13 +105,25 @@ func (r *MySQL) Checkout(ctx context.Context, buyer uint64, lines []order.CartLi
 	return result, replay, nil
 }
 
-func (r *MySQL) RecentCheckouts(ctx context.Context, buyer uint64, limit int) ([]order.CheckoutOrder, error) {
+func (r *MySQL) ListCheckouts(ctx context.Context, buyer uint64, query order.CheckoutQuery) ([]order.CheckoutOrder, uint64, error) {
 	db := r.db.WithContext(ctx)
-	rows := make([]order.CheckoutOrder, 0)
-	if err := db.Table("checkout_orders").Select(checkoutColumns).Where("buyer_id = ?", buyer).Order("id DESC").Limit(limit).Find(&rows).Error; err != nil {
-		return nil, err
+	statement := db.Table("checkout_orders").Select(checkoutColumns).Where("buyer_id = ?", buyer)
+	if query.Before != 0 {
+		statement = statement.Where("id < ?", query.Before)
 	}
-	return rows, checkoutItems(db, rows)
+	if query.Status != "" {
+		statement = statement.Where("status = ?", query.Status)
+	}
+	rows := make([]order.CheckoutOrder, 0, query.Limit+1)
+	if err := statement.Order("id DESC").Limit(query.Limit + 1).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	var next uint64
+	if len(rows) > query.Limit {
+		rows = rows[:query.Limit]
+		next = rows[len(rows)-1].ID
+	}
+	return rows, next, checkoutItems(db, rows)
 }
 
 // ShipDueCheckouts reads an indexed, bounded candidate batch without locks.

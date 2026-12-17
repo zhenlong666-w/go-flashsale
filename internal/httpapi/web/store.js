@@ -76,7 +76,7 @@ async function api(path, { method = 'GET', body, key, identity } = {}) {
       retryAfter: Number(response.headers.get('Retry-After')) || 1,
     });
   }
-  return { data, status: response.status, checkoutEnabled: response.headers.get('X-Storefront-Checkout') === '1' };
+  return { data, status: response.status, headers: response.headers, checkoutEnabled: response.headers.get('X-Storefront-Checkout') === '1' };
 }
 function message(error) { return error.status ? error.message : '暂未收到服务器响应，请检查连接后重试。'; }
 const buyer = () => Number($('buyer').value);
@@ -584,7 +584,8 @@ async function checkout() {
     if (activeScope !== scope()) return;
     cart.lines = []; cart.attempt = null; saveCart(cart);
     accountNotice(`普通订单 #${data.id} 已成交（模拟），未扣款。`);
-    location.hash = 'orders';
+    resetCheckoutHistory();
+    if (onOrders()) await refreshCheckouts(); else location.hash = 'orders';
     await refresh('products');
   } catch (err) {
     if (activeScope !== scope() || sessionChanged(err)) return;
@@ -606,6 +607,41 @@ const checkoutStatuses = {
   cancelled: ['已取消', '订单已取消，商品库存已回补。'],
 };
 let renderedCheckouts = '';
+let checkoutCursors = [''];
+let nextCheckoutCursor = '';
+function showCheckoutPage() {
+  ui.revisions.checkout = (ui.revisions.checkout || 0) + 1;
+  renderedCheckouts = '';
+  nextCheckoutCursor = '';
+  $('checkout-order-list').replaceChildren();
+  $('checkout-order-info').textContent = '';
+  $('checkout-feedback').textContent = '';
+  $('checkout-page').textContent = `第 ${checkoutCursors.length} 页`;
+  $('checkout-newer').disabled = checkoutCursors.length === 1;
+  $('checkout-older').disabled = true;
+}
+function resetCheckoutHistory() {
+  $('checkout-status').value = '';
+  checkoutCursors = [''];
+  showCheckoutPage();
+}
+$('checkout-status').addEventListener('change', () => {
+  checkoutCursors = [''];
+  showCheckoutPage();
+  refreshCheckouts();
+});
+$('checkout-newer').addEventListener('click', () => {
+  if (checkoutCursors.length < 2) return;
+  checkoutCursors.pop();
+  showCheckoutPage();
+  refreshCheckouts();
+});
+$('checkout-older').addEventListener('click', () => {
+  if (!nextCheckoutCursor) return;
+  checkoutCursors.push(nextCheckoutCursor);
+  showCheckoutPage();
+  refreshCheckouts();
+});
 let pendingCheckoutCancellation;
 function openCheckoutCancellation(id, button) {
   if (!onOrders() || !canCart() || ui.busy) return;
@@ -644,7 +680,7 @@ async function changeCheckout(id, button, action) {
   }
 }
 async function refreshCheckouts({ quiet = false } = {}) {
-  if (!canCart()) return;
+  if (!canCart() || !onOrders()) return;
   const activeScope = scope();
   const indicator = $('checkout-order-info');
   const revision = (ui.revisions.checkout || 0) + 1;
@@ -652,8 +688,15 @@ async function refreshCheckouts({ quiet = false } = {}) {
   const current = () => activeScope === scope() && revision === ui.revisions.checkout;
   if (!quiet && !renderedCheckouts) indicator.textContent = '正在读取普通订单…';
   try {
-    const { data } = await api('/checkout/orders', { identity: ui.scope });
+    const query = new URLSearchParams({ limit: '10' });
+    const status = $('checkout-status').value;
+    const before = checkoutCursors[checkoutCursors.length - 1];
+    if (status) query.set('status', status);
+    if (before) query.set('before', before);
+    const { data, headers } = await api(`/checkout/orders?${query}`, { identity: ui.scope });
     if (!current()) return;
+    nextCheckoutCursor = headers.get('X-Checkout-Next-Before') ?? '';
+    $('checkout-older').disabled = !nextCheckoutCursor;
     const snapshot = JSON.stringify(data);
     if (snapshot !== renderedCheckouts) {
       $('checkout-order-list').replaceChildren(...data.map((o) => {
@@ -684,7 +727,7 @@ async function refreshCheckouts({ quiet = false } = {}) {
       }));
       renderedCheckouts = snapshot;
     }
-    indicator.textContent = data.length ? '' : '还没有普通订单。';
+    indicator.textContent = data.length ? '' : status || before ? '当前筛选或分页没有普通订单。' : '还没有普通订单。';
   } catch (err) {
     if (current() && !sessionChanged(err)) indicator.textContent = '读取普通订单失败。 ' + message(err);
   }
@@ -782,10 +825,7 @@ async function initializeSession({ landing = false } = {}) {
   if ($('detail').open) $('detail').close();
   if ($('checkout-cancel-dialog').open) $('checkout-cancel-dialog').close();
   pendingCheckoutCancellation = null;
-  renderedCheckouts = '';
-  $('checkout-order-list').replaceChildren();
-  $('checkout-order-info').textContent = '';
-  $('checkout-feedback').textContent = '';
+  resetCheckoutHistory();
   $('cart-info').textContent = '';
   clearOrders(); updateAccount();
   $('session-retry').hidden = true;

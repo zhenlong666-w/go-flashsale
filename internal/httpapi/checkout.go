@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -12,12 +13,20 @@ import (
 
 func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read, write, limit, admit, limitOrder gin.HandlerFunc) {
 	api.GET("/checkout/orders", read, func(c *gin.Context) {
+		query, ok := checkoutQuery(c)
+		if !ok {
+			fail(c, http.StatusBadRequest, "invalid_request")
+			return
+		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
-		rows, err := service.Recent(ctx, c.GetUint64(visitorBuyerKey))
+		rows, next, err := service.List(ctx, c.GetUint64(visitorBuyerKey), query)
 		if err != nil {
 			handleError(c, err)
 			return
+		}
+		if next != 0 {
+			c.Header("X-Checkout-Next-Before", strconv.FormatUint(next, 10))
 		}
 		c.JSON(http.StatusOK, rows)
 	})
@@ -66,4 +75,36 @@ func registerCheckout(api *gin.RouterGroup, service *order.CheckoutService, read
 		}
 		c.JSON(status, result)
 	})
+}
+
+func checkoutQuery(c *gin.Context) (order.CheckoutQuery, bool) {
+	params, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return order.CheckoutQuery{}, false
+	}
+	var query order.CheckoutQuery
+	for name, values := range params {
+		if len(values) != 1 || values[0] == "" {
+			return order.CheckoutQuery{}, false
+		}
+		switch name {
+		case "status":
+			query.Status = order.CheckoutStatus(values[0])
+		case "before":
+			before, err := strconv.ParseUint(values[0], 10, 64)
+			if err != nil || before == 0 {
+				return order.CheckoutQuery{}, false
+			}
+			query.Before = before
+		case "limit":
+			limit, err := strconv.Atoi(values[0])
+			if err != nil || limit < 1 || limit > order.MaxCheckoutPage {
+				return order.CheckoutQuery{}, false
+			}
+			query.Limit = limit
+		default:
+			return order.CheckoutQuery{}, false
+		}
+	}
+	return query, true
 }

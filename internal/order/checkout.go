@@ -47,9 +47,17 @@ type CheckoutOrder struct {
 	Items       []CheckoutItem `json:"items" gorm:"-"`
 }
 
+const MaxCheckoutPage = 30
+
+type CheckoutQuery struct {
+	Status CheckoutStatus
+	Before uint64 // Exclusive order ID; zero starts at the latest order.
+	Limit  int    // Zero uses MaxCheckoutPage.
+}
+
 type CheckoutRepository interface {
 	Checkout(context.Context, uint64, []CartLine, Idempotency) (CheckoutOrder, bool, error)
-	RecentCheckouts(context.Context, uint64, int) ([]CheckoutOrder, error)
+	ListCheckouts(context.Context, uint64, CheckoutQuery) ([]CheckoutOrder, uint64, error)
 	ReceiveCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 	CancelCheckout(context.Context, uint64, uint64) (CheckoutOrder, error)
 }
@@ -76,11 +84,19 @@ func (s *CheckoutService) Submit(ctx context.Context, buyerID uint64, lines []Ca
 	return s.repo.Checkout(ctx, buyerID, lines, Idempotency{Key: key, Digest: sha256.Sum256(data)})
 }
 
-func (s *CheckoutService) Recent(ctx context.Context, buyerID uint64) ([]CheckoutOrder, error) {
-	if buyerID == 0 {
-		return nil, ErrInvalidOrder
+func (s *CheckoutService) List(ctx context.Context, buyerID uint64, query CheckoutQuery) ([]CheckoutOrder, uint64, error) {
+	if buyerID == 0 || query.Limit < 0 || query.Limit > MaxCheckoutPage {
+		return nil, 0, ErrInvalidOrder
 	}
-	return s.repo.RecentCheckouts(ctx, buyerID, 30)
+	switch query.Status {
+	case "", CheckoutPendingShipment, CheckoutShipped, CheckoutReceived, CheckoutCancelled:
+	default:
+		return nil, 0, ErrInvalidOrder
+	}
+	if query.Limit == 0 {
+		query.Limit = MaxCheckoutPage
+	}
+	return s.repo.ListCheckouts(ctx, buyerID, query)
 }
 
 func (s *CheckoutService) Receive(ctx context.Context, buyerID, id uint64) (CheckoutOrder, error) {

@@ -222,3 +222,8 @@ dialog::backdrop { background: #20130faa; }
 .cart-summary p { margin: 0; }
 .cart-controls select { padding: 8px; font: inherit; }
 #checkout-history { margin-bottom: 24px; }
+.checkout-toolbar { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; margin: 8px 0 12px; }
+.checkout-toolbar label { display: inline-flex; align-items: center; gap: 8px; }
+.checkout-toolbar select { padding: 8px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+.checkout-pages { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.checkout-pages button { padding: 7px 10px; }

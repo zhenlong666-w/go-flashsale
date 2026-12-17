@@ -69,7 +69,27 @@
     <section id="orders" aria-labelledby="orders-title" hidden>
       <div class="section-head"><div><span class="eyebrow">ORDER CENTER</span><h1 id="orders-title">我的订单</h1></div><a href="#shop">返回商城 →</a></div>
       <p class="muted">显示当前身份的订单。待确认的秒杀订单超时后，库存会自动释放。</p>
-      <div id="checkout-history" hidden><h2>普通订单</h2><p id="checkout-order-info" role="status"></p><p id="checkout-feedback" role="status"></p><div id="checkout-order-list" class="orders"></div></div>
+      <section id="checkout-history" aria-labelledby="checkout-history-title" hidden>
+        <h2 id="checkout-history-title">普通订单</h2>
+        <div class="checkout-toolbar">
+          <label for="checkout-status">订单状态
+            <select id="checkout-status">
+              <option value="">全部状态</option>
+              <option value="pending_shipment">待发货</option>
+              <option value="shipped">待收货</option>
+              <option value="received">已完成</option>
+              <option value="cancelled">已取消</option>
+            </select>
+          </label>
+          <nav aria-label="普通订单分页" class="checkout-pages">
+            <button type="button" class="secondary" id="checkout-newer" disabled>上一页</button>
+            <span class="small muted" id="checkout-page" aria-live="polite">第 1 页</span>
+            <button type="button" class="secondary" id="checkout-older" disabled>下一页</button>
+          </nav>
+        </div>
+        <p id="checkout-order-info" role="status"></p><p id="checkout-feedback" role="status"></p>
+        <div id="checkout-order-list" class="orders"></div>
+      </section>
       <h2>秒杀订单</h2><p id="order-info" role="status"></p><div id="order-list" class="orders"></div>
     </section>
     <section id="merchant" aria-labelledby="merchant-title" hidden>

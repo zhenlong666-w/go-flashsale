@@ -71,7 +71,7 @@ func TestMySQLCartCheckout(t *testing.T) {
 		t.Fatalf("stale price: %v", err)
 	}
 	stock(x, 2, 0)
-	if rows, err := a.Recent(ctx, buyer); err != nil || len(rows) != 0 {
+	if rows, _, err := a.List(ctx, buyer, order.CheckoutQuery{}); err != nil || len(rows) != 0 {
 		t.Fatalf("unexpected order after rollback: %+v %v", rows, err)
 	}
 
@@ -103,13 +103,13 @@ func TestMySQLCartCheckout(t *testing.T) {
 	if err := submit(b, buyer, "rollback", line(x, 1, 500)); !errors.Is(err, order.ErrIdempotencyConflict) {
 		t.Fatalf("key reused: %v", err)
 	}
-	if rows, err := b.Recent(ctx, other); err != nil || len(rows) != 0 {
+	if rows, _, err := b.List(ctx, other, order.CheckoutQuery{}); err != nil || len(rows) != 0 {
 		t.Fatalf("cross-buyer read: %+v %v", rows, err)
 	}
 	if err := db.Exec("UPDATE products SET price_cents=600, name='Renamed' WHERE sku_id=?", x).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := a.Recent(ctx, buyer); err != nil || len(rows) != 1 || rows[0].Items[0].Name != "Original" || rows[0].Items[0].UnitPriceCents != 500 {
+	if rows, _, err := a.List(ctx, buyer, order.CheckoutQuery{}); err != nil || len(rows) != 1 || rows[0].Items[0].Name != "Original" || rows[0].Items[0].UnitPriceCents != 500 {
 		t.Fatalf("snapshot changed: %+v %v", rows, err)
 	}
 	replayed, replay, err := b.Submit(ctx, buyer, []order.CartLine{line(y, 1, 500), line(x, 1, 500)}, "rollback")
@@ -130,7 +130,7 @@ func TestMySQLCartCheckout(t *testing.T) {
 	if err := submit(b, other, "unshared", line(y, 1, 500)); err != nil {
 		t.Fatalf("second buyer could not order: %v", err)
 	}
-	if rows, err := b.Recent(ctx, other); err != nil || len(rows) == 0 || rows[0].ID == first.ID {
+	if rows, _, err := b.List(ctx, other, order.CheckoutQuery{}); err != nil || len(rows) == 0 || rows[0].ID == first.ID {
 		t.Fatalf("wrong buyer history: %+v %v", rows, err)
 	}
 }
@@ -203,7 +203,7 @@ func TestMySQLCheckoutFulfillment(t *testing.T) {
 	if left.err != nil || right.err != nil || left.count+right.count != 1 {
 		t.Fatalf("one shipment in the isolated integration database: %+v %+v", left, right)
 	}
-	rows, err := a.Recent(ctx, buyer)
+	rows, _, err := a.List(ctx, buyer, order.CheckoutQuery{})
 	if err != nil || len(rows) != 2 || rows[0].ID != fresh.ID || rows[0].Status != order.CheckoutPendingShipment || rows[0].ShippedAt != nil || rows[1].ID != due.ID || rows[1].Status != order.CheckoutShipped || rows[1].ShippedAt == nil || rows[1].ReceivedAt != nil {
 		t.Fatalf("shipment eligibility: %+v %v", rows, err)
 	}
@@ -302,7 +302,7 @@ func TestMySQLCheckoutCancellation(t *testing.T) {
 	}
 	assertStock(firstSKU, 3, 2)
 	assertStock(secondSKU, 4, 0)
-	if history, err := a.Recent(ctx, buyer); err != nil || len(history) != 1 || !reflect.DeepEqual(history[0], purchase) {
+	if history, _, err := a.List(ctx, buyer, order.CheckoutQuery{}); err != nil || len(history) != 1 || !reflect.DeepEqual(history[0], purchase) {
 		t.Fatalf("failed credit changed order: %+v %v", history, err)
 	}
 	exec("UPDATE inventory SET sold = 1 WHERE sku_id = ?", secondSKU)
