@@ -36,3 +36,7 @@ node deploy/verify-go-demo.mjs
 | 同一笔商户补货重放不叠加；跨店订单中每家只取自己的商品快照和小计。 | [商户事务](internal/repository/merchant.go)、[补货测试](internal/repository/merchant_restock_test.go)、[归属测试](internal/repository/merchant_test.go)。 |
 
 `TestLocalBurst` 给出四组短时突发的分类计数和客户端 P95；P95 会随机器和环境波动。统计的是 HTTP 响应（包含拒绝），不是生产吞吐或成交 QPS。两实例指测试进程启动的两个独立 HTTP 服务及连接池，不等同于两台生产机器。
+
+### Go 服务为什么不能收到信号就退出？
+
+运行 `go test ./cmd/api -run '^TestServer' -v`（不需要 MySQL/Redis）。[真实 TCP 测试](cmd/api/server_test.go) 先让请求进入 handler，再模拟进程取消：worker 立即收到通知，已接请求仍能正常返回。超过宽限期的另一个用例会取消请求并关闭连接。[服务入口](cmd/api/server.go) 用两个 context 区分任务取消与 HTTP 收尾，再用 `WaitGroup` 等后台退出。单实例仍有重启间隙；订单能在重启后读回，靠的是 MySQL 持久化，不是 `WaitGroup`。

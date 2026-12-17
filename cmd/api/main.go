@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -198,37 +197,18 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	workerCtx, cancelWorker := context.WithCancel(ctx)
-	var workers sync.WaitGroup
-	workers.Go(func() { expiry.Run(workerCtx, repo, time.Second) })
+	restoreSignals := context.AfterFunc(ctx, stop) // a second signal uses the OS default
+	defer restoreSignals()
+	jobs := []func(context.Context){func(ctx context.Context) { expiry.Run(ctx, repo, time.Second) }}
 	if config.Checkout != nil {
-		workers.Go(func() { fulfillment.Run(workerCtx, repo) })
+		jobs = append(jobs, func(ctx context.Context) { fulfillment.Run(ctx, repo) })
 	}
 	if accountStore != nil {
-		workers.Go(func() { accountStore.Prune(workerCtx) })
+		jobs = append(jobs, accountStore.Prune)
 	}
 	if autoRounds == "1" {
-		workers.Go(func() { rounds.Run(workerCtx, repo) })
+		jobs = append(jobs, func(ctx context.Context) { rounds.Run(ctx, repo) })
 	}
-	defer func() {
-		cancelWorker()
-		workers.Wait()
-	}()
-	done := make(chan error, 1)
-	go func() {
-		slog.Info("listening", "addr", addr, "max_order_in_flight", maxInFlight, "shared_order_limit_per_second", rate, "visitor_mode", visitors != nil)
-		done <- srv.ListenAndServe()
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		return nil
-	case <-ctx.Done():
-		stop()
-		shutdown, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdown)
-	}
+	slog.Info("starting API", "addr", addr, "max_order_in_flight", maxInFlight, "shared_order_limit_per_second", rate, "visitor_mode", visitors != nil)
+	return runServer(ctx, srv, 6*time.Second, jobs...)
 }

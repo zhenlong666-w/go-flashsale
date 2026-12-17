@@ -186,6 +186,7 @@ docker compose --env-file .env.deploy -f compose.deploy.yaml logs --tail=50 edge
 ```
 
 - `/healthz` 是 API 存活检查，`/readyz` 检查 MySQL 和 Redis；两者只能在容器内部访问，Caddy 不对外提供探针。容器内可以用 `wget -qO- http://127.0.0.1:8080/readyz` 检查依赖。
+- 收到 `SIGTERM` 后，Go 服务停止接收新连接并通知后台任务退出；已接请求有 6 秒收尾，超时会取消请求并关闭连接。随后再关闭数据库和 Redis 客户端；Docker 为整个过程留 10 秒。单实例重启期间可能暂时无法访问，订单、库存和幂等回执仍由 MySQL 持久化。
 - `db/init` SQL 仅在空 MySQL 卷执行。升级现有库先备份并验证可还原，再执行未应用迁移；修改 env 文件不会改已有 MySQL 用户口令。MySQL 卷、Caddy 数据卷和签名密钥应单独备份；不要对公网栈执行 `down -v`。Redis 在隔离的数据网内，计数重启会清空，不需要备份。
 - 这是 **公网作品集演示**，不是收款商城：账号仅供演示，不填真实个人信息、不付款、不配送。单机部署没有高可用；开放后应跟踪日志、容量和异常请求。不要把真实业务数据放进这套数据库。
 
