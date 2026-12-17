@@ -67,6 +67,7 @@ type Inventory struct {
 type Repository interface {
 	Reserve(ctx context.Context, req Request, idem Idempotency) (Reservation, bool, error)
 	Inventory(ctx context.Context, sku string) (Inventory, error)
+	GetCampaign(ctx context.Context, campaignID uint64) (Campaign, error)
 	CreateCampaign(ctx context.Context, campaign Campaign) (Campaign, error)
 	Get(ctx context.Context, id uint64) (Reservation, error)
 	Confirm(ctx context.Context, id uint64) (Reservation, error)

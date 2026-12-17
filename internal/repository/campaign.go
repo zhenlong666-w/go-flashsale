@@ -22,6 +22,15 @@ func (r *MySQL) CreateCampaign(ctx context.Context, campaign order.Campaign) (or
 	return campaign, err
 }
 
+func (r *MySQL) GetCampaign(ctx context.Context, campaignID uint64) (order.Campaign, error) {
+	var campaign order.Campaign
+	err := r.db.WithContext(ctx).Table("campaigns").Where("id = ?", campaignID).Take(&campaign).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return campaign, order.ErrCampaignNotFound
+	}
+	return campaign, err
+}
+
 func claimCampaign(tx *gorm.DB, campaignID, buyerID uint64) (order.Campaign, error) {
 	var row struct {
 		order.Campaign

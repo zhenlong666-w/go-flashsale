@@ -40,6 +40,21 @@ func New(service *order.Service, maxOrderInFlight int) *gin.Engine {
 		}
 		c.JSON(http.StatusCreated, campaign)
 	})
+	router.GET("/campaigns/:id", func(c *gin.Context) {
+		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+		if err != nil || id == 0 {
+			fail(c, http.StatusBadRequest, "invalid_campaign_id")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		campaign, err := service.GetCampaign(ctx, id)
+		if err != nil {
+			handleError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, campaign)
+	})
 	router.POST("/campaigns/:id/orders", admitOrder, func(c *gin.Context) {
 		var req struct {
 			BuyerID uint64 `json:"buyer_id"`

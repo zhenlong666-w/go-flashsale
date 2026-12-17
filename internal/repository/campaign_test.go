@@ -21,6 +21,23 @@ func verifyCampaigns(t *testing.T, db *gorm.DB, client *http.Client, first, seco
 		future := createCampaign(t, client, first, sku, now.Add(time.Minute), now.Add(2*time.Minute))
 		ended := createCampaign(t, client, first, sku, now.Add(-2*time.Minute), now.Add(-time.Minute))
 		expectResponse(t, reserveCampaign(client, first, future.ID, buyer), 409, "campaign_inactive")
+		res, err := client.Get(fmt.Sprintf("%s/campaigns/%d", second, future.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var read order.Campaign
+		if err := json.NewDecoder(res.Body).Decode(&read); err != nil || res.StatusCode != 200 || read != future {
+			t.Fatalf("get future campaign: %+v, HTTP %d, %v", read, res.StatusCode, err)
+		}
+		missing, err := client.Get(fmt.Sprintf("%s/campaigns/%d", first, uint64(1)<<63))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer missing.Body.Close()
+		if missing.StatusCode != 404 {
+			t.Fatalf("missing campaign: HTTP %d", missing.StatusCode)
+		}
 		expectResponse(t, reserveCampaign(client, second, ended.ID, buyer), 409, "campaign_inactive")
 		expectResponse(t, reserveCampaign(client, first, uint64(1)<<63, buyer), 404, "campaign_not_found")
 		expectResponse(t, reserve(client, first, buyer, []order.Item{{SKUID: sku, Quantity: 1}}), 409, "stock_unavailable")

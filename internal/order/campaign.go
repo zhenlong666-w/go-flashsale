@@ -35,6 +35,13 @@ func (s *Service) CreateCampaign(ctx context.Context, req CampaignRequest) (Camp
 	return s.repo.CreateCampaign(ctx, Campaign{SKUID: req.SKUID, StartsAt: starts, EndsAt: ends})
 }
 
+func (s *Service) GetCampaign(ctx context.Context, campaignID uint64) (Campaign, error) {
+	if campaignID == 0 {
+		return Campaign{}, ErrInvalidOrder
+	}
+	return s.repo.GetCampaign(ctx, campaignID)
+}
+
 func (s *Service) ReserveCampaign(ctx context.Context, campaignID, buyerID uint64, key string) (Reservation, bool, error) {
 	if campaignID == 0 || buyerID == 0 {
 		return Reservation{}, false, ErrInvalidOrder
