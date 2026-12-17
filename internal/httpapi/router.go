@@ -17,6 +17,7 @@ func New(service *order.Service, maxOrderInFlight int) *gin.Engine {
 	router.Use(gin.Logger(), gin.Recovery())
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	registerStorefrontAPI(router, service)
+	registerStorefrontPages(router)
 	admitOrder := orderAdmission(maxOrderInFlight)
 	router.POST("/orders", admitOrder, func(c *gin.Context) {
 		var req order.Request

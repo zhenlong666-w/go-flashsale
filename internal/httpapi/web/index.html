@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5ef">
+  <title>闪购集 · 秒杀商城</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/store.css">
+  <script src="/assets/store.js" defer></script>
+</head>
+<body>
+  <header class="top"><div class="wrap bar">
+    <a class="logo" href="#shop"><span class="mark" aria-hidden="true">闪</span>闪购集<span class="demo">本地演示</span></a>
+    <nav aria-label="商城导航"><a href="#shop" id="nav-shop">秒杀商城</a><a href="#orders" id="nav-orders">我的订单</a></nav>
+    <label class="account">演示身份 <select id="buyer"><option value="1001">买家 1001</option><option value="1002">买家 1002</option><option value="1003">买家 1003</option></select></label>
+  </div></header>
+  <main class="wrap">
+    <section id="shop" aria-labelledby="shop-title">
+      <div class="hero">
+        <div class="hero-copy"><span class="eyebrow">FLASH SALE / 数码专场</span><h1 id="shop-title">好物限量抢</h1><p>精选桌面数码配件。每场每人限购一件，抢到后为你保留 15 分钟。</p><a class="primary" href="#catalog">浏览秒杀商品 <span aria-hidden="true">↓</span></a></div>
+        <div class="hero-art" aria-hidden="true"><span>⚡</span><b>限时<br>闪购</b></div>
+      </div>
+      <div class="section-head" id="catalog"><div><span class="eyebrow">THE DROP</span><h2>秒杀专场</h2></div><p>库存实时更新 · 数量有限</p></div>
+      <p id="shop-info" role="status">正在读取商品…</p>
+      <div id="products" class="product-grid"></div>
+    </section>
+    <section id="orders" aria-labelledby="orders-title" hidden>
+      <div class="section-head"><div><span class="eyebrow">ORDER CENTER</span><h1 id="orders-title">我的订单</h1></div><a href="#shop">返回商城 →</a></div>
+      <p class="muted">显示当前演示买家最近 30 笔订单。待确认订单超时后，库存会自动释放。</p>
+      <p id="order-info" role="status"></p><div id="order-list" class="orders"></div>
+    </section>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-name">
+    <form method="dialog" class="dialog-close"><button aria-label="关闭商品详情">×</button></form>
+    <div id="detail-art" class="art" aria-hidden="true"></div>
+    <div class="detail-copy"><span class="eyebrow" id="detail-tag"></span><h2 id="detail-name"></h2><p class="muted" id="detail-desc"></p><p class="price" id="detail-price"></p>
+      <dl class="stock"><div><dt>可抢</dt><dd id="available">—</dd></div><div><dt>已预占</dt><dd id="reserved">—</dd></div><div><dt>已成交</dt><dd id="sold">—</dd></div></dl>
+      <p id="detail-time" class="muted"></p><p id="detail-info" class="feedback" role="status"></p>
+      <div class="actions"><button type="button" class="primary" id="purchase"></button><button type="button" class="secondary" id="open-orders" hidden>查看我的订单</button></div>
+      <p class="small muted">仅用于本机演示，商品价格不参与结算。</p>
+    </div>
+  </dialog>
+  <footer class="wrap foot">闪购集 · Go 秒杀商城 <span>真实库存 · 模拟成交 · 不产生收费</span></footer>
+</body>
+</html>
