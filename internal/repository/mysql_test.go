@@ -130,7 +130,7 @@ func TestMySQLReservation(t *testing.T) {
 		defer wg.Wait()
 		defer cancel()
 		for {
-			current, err := repo.Get(ctx, res.ID)
+			current, err := repo.Get(ctx, res.ID, res.BuyerID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,10 +182,11 @@ func TestMySQLReservation(t *testing.T) {
 func mysqlTestAPI(t *testing.T, maxInFlight int) (*gorm.DB, *http.Client, [2]string) {
 	t.Helper()
 	local := httpapi.Admission{MaxInFlight: maxInFlight}
-	return mysqlTestAPIWithAdmission(t, [2]httpapi.Admission{local, local})
+	cfg := httpapi.Config{Admission: local}
+	return mysqlTestAPIWithConfig(t, [2]httpapi.Config{cfg, cfg})
 }
 
-func mysqlTestAPIWithAdmission(t *testing.T, admissions [2]httpapi.Admission) (*gorm.DB, *http.Client, [2]string) {
+func mysqlTestAPIWithConfig(t *testing.T, configs [2]httpapi.Config) (*gorm.DB, *http.Client, [2]string) {
 	t.Helper()
 	dsn := os.Getenv("MYSQL_TEST_DSN")
 	if dsn == "" {
@@ -196,7 +197,7 @@ func mysqlTestAPIWithAdmission(t *testing.T, admissions [2]httpapi.Admission) (*
 	gin.DefaultWriter = io.Discard
 	t.Cleanup(func() { gin.DefaultWriter = oldWriter })
 
-	open := func(admission httpapi.Admission) (*gorm.DB, *httptest.Server) {
+	open := func(config httpapi.Config) (*gorm.DB, *httptest.Server) {
 		t.Helper()
 		db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 		if err != nil {
@@ -209,12 +210,12 @@ func mysqlTestAPIWithAdmission(t *testing.T, admissions [2]httpapi.Admission) (*
 		pool.SetMaxOpenConns(20)
 		pool.SetMaxIdleConns(10)
 		t.Cleanup(func() { _ = pool.Close() })
-		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), admission))
+		server := httptest.NewServer(httpapi.New(order.NewService(repository.NewMySQL(db)), config))
 		t.Cleanup(server.Close)
 		return db, server
 	}
-	db, first := open(admissions[0])
-	_, second := open(admissions[1])
+	db, first := open(configs[0])
+	_, second := open(configs[1])
 	client := &http.Client{Timeout: 12 * time.Second}
 	t.Cleanup(client.CloseIdleConnections)
 	return db, client, [2]string{first.URL, second.URL}

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,13 +40,31 @@ func run() error {
 		}
 		maxInFlight = int(n)
 	}
-	dsn := os.Getenv("MYSQL_DSN")
-	if dsn == "" {
-		dsn = "flashsale:flashsale_dev@tcp(127.0.0.1:13307)/flashsale?parseTime=true&timeout=3s"
-	}
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8080"
+	}
+	dsn := os.Getenv("MYSQL_DSN")
+	origin := os.Getenv("STOREFRONT_PUBLIC_ORIGIN")
+	var visitors *httpapi.VisitorSessions
+	if origin != "" {
+		var err error
+		visitors, err = httpapi.NewVisitorSessions(origin, os.Getenv("FLASHSALE_SESSION_KEY"))
+		if err != nil {
+			return err
+		}
+		if dsn == "" {
+			return errors.New("visitor mode requires MYSQL_DSN for an isolated demo database")
+		}
+	}
+	if !strings.HasPrefix(origin, "https://") {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return errors.New("without a public HTTPS origin, HTTP_ADDR must use an explicit loopback IP")
+		}
+	}
+	if dsn == "" {
+		dsn = "flashsale:flashsale_dev@tcp(127.0.0.1:13307)/flashsale?parseTime=true&timeout=3s"
 	}
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	if err != nil {
@@ -91,7 +111,7 @@ func run() error {
 
 	repo := repository.NewMySQL(db)
 	srv := &http.Server{
-		Addr: addr, Handler: httpapi.New(order.NewService(repo), admission),
+		Addr: addr, Handler: httpapi.New(order.NewService(repo), httpapi.Config{Admission: admission, Visitors: visitors}),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
@@ -109,7 +129,7 @@ func run() error {
 	}()
 	done := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", addr, "max_order_in_flight", maxInFlight, "shared_order_limit_per_second", rate)
+		slog.Info("listening", "addr", addr, "max_order_in_flight", maxInFlight, "shared_order_limit_per_second", rate, "visitor_mode", visitors != nil)
 		done <- srv.ListenAndServe()
 	}()
 	select {

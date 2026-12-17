@@ -17,9 +17,13 @@ func toReservation(row orderRow, items []order.Item) order.Reservation {
 	}
 }
 
-func findOrder(db *gorm.DB, id uint64) (orderRow, error) {
+func findOrder(db *gorm.DB, id, buyerID uint64) (orderRow, error) {
 	var row orderRow
-	err := db.Table("orders").Where("id = ?", id).Take(&row).Error
+	query := db.Table("orders").Where("id = ?", id)
+	if buyerID != 0 {
+		query = query.Where("buyer_id = ?", buyerID)
+	}
+	err := query.Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return row, order.ErrOrderNotFound
 	}
@@ -41,9 +45,9 @@ func orderItems(db *gorm.DB, id uint64) ([]order.Item, error) {
 	return items, nil
 }
 
-func (r *MySQL) Get(ctx context.Context, id uint64) (order.Reservation, error) {
+func (r *MySQL) Get(ctx context.Context, id, buyerID uint64) (order.Reservation, error) {
 	db := r.db.WithContext(ctx)
-	row, err := findOrder(db, id)
+	row, err := findOrder(db, id, buyerID)
 	if err != nil {
 		return order.Reservation{}, err
 	}
@@ -51,13 +55,13 @@ func (r *MySQL) Get(ctx context.Context, id uint64) (order.Reservation, error) {
 	return toReservation(row, items), err
 }
 
-func (r *MySQL) Confirm(ctx context.Context, id uint64) (order.Reservation, error) {
-	res, _, err := r.transition(ctx, id, true)
+func (r *MySQL) Confirm(ctx context.Context, id, buyerID uint64) (order.Reservation, error) {
+	res, _, err := r.transition(ctx, id, buyerID, true)
 	return res, err
 }
 
 func (r *MySQL) Expire(ctx context.Context, id uint64) (bool, error) {
-	_, changed, err := r.transition(ctx, id, false)
+	_, changed, err := r.transition(ctx, id, 0, false)
 	if errors.Is(err, order.ErrOrderNotFound) {
 		return false, nil
 	}
@@ -71,11 +75,11 @@ func (r *MySQL) ExpiredIDs(ctx context.Context, limit int) ([]uint64, error) {
 	return ids, err
 }
 
-func (r *MySQL) transition(ctx context.Context, id uint64, confirm bool) (order.Reservation, bool, error) {
+func (r *MySQL) transition(ctx context.Context, id, buyerID uint64, confirm bool) (order.Reservation, bool, error) {
 	var reservation order.Reservation
 	var changed bool
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row, err := findOrder(tx.Clauses(clause.Locking{Strength: "UPDATE"}), id)
+		row, err := findOrder(tx.Clauses(clause.Locking{Strength: "UPDATE"}), id, buyerID)
 		if err != nil {
 			return err
 		}

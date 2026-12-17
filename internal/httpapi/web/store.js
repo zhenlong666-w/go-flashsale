@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', productsLoaded: false };
+const ui = { products: [], orders: [], selected: null, busy: false, rendering: {}, revisions: {}, retryAt: 0, filter: 'all', productsLoaded: false, mode: null, scope: null };
 const local = {
   get(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { value === null ? sessionStorage.removeItem(key) : sessionStorage.setItem(key, value); } catch { /* private mode */ } },
@@ -15,6 +15,8 @@ const art = {
   'FLASH-HEADSET': ['headset', `<path d="M77 95V70a53 53 0 0 1 106 0v25" stroke="currentColor" stroke-width="13" fill="none" stroke-linecap="round"/><rect x="67" y="74" width="34" height="47" rx="12" fill="currentColor"/><rect x="159" y="74" width="34" height="47" rx="12" fill="currentColor"/><path d="M96 84v26m68-26v26" stroke="#eacfd0" stroke-linecap="round" stroke-width="4"/>`],
 };
 const errors = {
+  visitor_session_required: '访客会话已失效，请刷新页面后再试。',
+  origin_not_allowed: '当前地址不是配置的演示入口，请通过正式地址访问。',
   campaign_buyer_limit: '当前买家已经抢过这场活动，每场限购一件。',
   campaign_inactive: '当前活动不在可抢时间内。',
   campaign_not_found: '场次不存在，请刷新商品后重试。',
@@ -55,9 +57,11 @@ async function api(path, { method = 'GET', body, key } = {}) {
 }
 function message(error) { return error.status ? error.message : '暂未收到服务器响应，请检查连接后重试。'; }
 const buyer = () => Number($('buyer').value);
+const visitor = () => ui.mode === 'visitor';
+const scope = () => visitor() ? `visitor:${ui.scope}` : String(buyer());
 const onOrders = () => location.hash === '#orders';
 const selected = () => ui.products.find((p) => p.sku_id === ui.selected);
-const keySlot = (campaign) => `flashsale:retry:${buyer()}:${campaign.id}`;
+const keySlot = (campaign) => `flashsale:retry:${scope()}:${campaign.id}`;
 const loadKey = (slot) => keys.get(slot) || local.get(slot);
 function saveKey(slot, key) {
   if (key) keys.set(slot, key); else keys.delete(slot);
@@ -191,8 +195,10 @@ function tick() {
   const stage = phase(p.campaign);
   const retry = p.campaign && loadKey(keySlot(p.campaign));
   const purchase = $('purchase');
-  purchase.textContent = ui.busy ? '处理中…' : retry ? '重试上次抢购' : stage === 'live' ? '立即抢购' : stage === 'future' ? '等待开抢' : '开启演示场次';
-  purchase.disabled = ui.busy || Date.now() < ui.retryAt || (!retry && (stage === 'future' || (stage === 'live' && p.available === 0)));
+  const closed = stage === 'none' || stage === 'ended';
+  const unavailable = stage === 'future' || (closed && visitor()) || (stage === 'live' && p.available === 0);
+  purchase.textContent = ui.busy ? '处理中…' : retry ? '重试上次抢购' : stage === 'live' ? (p.available === 0 ? '本场售罄' : '立即抢购') : stage === 'future' ? '等待开抢' : visitor() ? '等待新场次' : '开启演示场次';
+  purchase.disabled = !ui.mode || ui.busy || Date.now() < ui.retryAt || (!retry && unavailable);
 }
 function renderDetail() {
   const p = selected();
@@ -203,7 +209,7 @@ function renderDetail() {
   tick();
 }
 function openProduct(sku) {
-  if (ui.busy) return;
+  if (ui.busy || !ui.mode) return;
   ui.selected = sku;
   ui.retryAt = 0;
   const p = selected();
@@ -219,7 +225,7 @@ function openProduct(sku) {
   renderDetail();
 }
 function renderOrders() {
-  const signature = JSON.stringify([buyer(), ui.orders, ui.products.map((p) => [p.sku_id, p.name]), ui.busy]);
+  const signature = JSON.stringify([scope(), ui.orders, ui.products.map((p) => [p.sku_id, p.name]), ui.busy]);
   if (signature === ui.rendering.orders) return;
   ui.rendering.orders = signature;
   const focused = document.activeElement?.dataset.order;
@@ -227,7 +233,7 @@ function renderOrders() {
     const card = element('article', 'order-card');
     const details = element('div');
     const items = o.items.map((i) => `${ui.products.find((p) => p.sku_id === i.sku_id)?.name || i.sku_id} × ${i.quantity}`);
-    details.append(element('p', 'small muted', `订单 #${o.id} · 演示买家 ${o.buyer_id}`), element('h2', '', items.join('、')));
+    details.append(element('p', 'small muted', `订单 #${o.id}${visitor() ? '' : ` · 演示买家 ${o.buyer_id}`}`), element('h2', '', items.join('、')));
     if (o.status === 'PENDING') details.append(element('p', 'small muted', `确认期限 ${date.format(new Date(o.expires_at))}`));
     const actions = element('div', 'order-actions');
     actions.append(element('span', 'tag', statusNames[o.status] || o.status));
@@ -246,12 +252,13 @@ function renderOrders() {
 async function refresh(kind) {
   const revision = (ui.revisions[kind] || 0) + 1;
   ui.revisions[kind] = revision;
-  const activeBuyer = buyer();
+  const activeScope = scope();
   const isOrders = kind === 'orders';
+  if (isOrders && !ui.mode) return;
   const indicator = isOrders ? $('order-info') : $('shop-info');
-  const current = () => ui.revisions[kind] === revision && (!isOrders || activeBuyer === buyer());
+  const current = () => ui.revisions[kind] === revision && (!isOrders || activeScope === scope());
   try {
-    const { data } = await api(isOrders ? `/orders?buyer_id=${activeBuyer}` : '/products');
+    const { data } = await api(isOrders ? (visitor() ? '/orders' : `/orders?buyer_id=${buyer()}`) : '/products');
     if (!current()) return;
     ui[kind] = data;
     if (!isOrders) {
@@ -260,7 +267,7 @@ async function refresh(kind) {
       renderProducts(); renderDetail(); renderOrders();
     } else {
       renderOrders();
-      if (!ui.orderNotice) indicator.textContent = data.length ? '' : '当前买家还没有订单。';
+      if (!ui.orderNotice) indicator.textContent = data.length ? '' : (visitor() ? '你还没有订单。' : '当前买家还没有订单。');
     }
   } catch (err) {
     if (current()) indicator.textContent = '读取失败，稍后将自动重试。 ' + message(err);
@@ -281,6 +288,7 @@ async function purchase() {
   busy(true);
   try {
     if (stage !== 'live' && !retry) {
+      if (visitor()) return;
       const now = Date.now();
       await api('/campaigns', { method: 'POST', body: { sku_id: p.sku_id, starts_at: new Date(now - 30000), ends_at: new Date(now + 600000) } });
       feedback.textContent = '演示场次已开启。接下来可以抢购。';
@@ -288,12 +296,12 @@ async function purchase() {
       const key = retry || crypto.randomUUID();
       saveKey(slot, key);
       try {
-        const { data, status } = await api(`/campaigns/${p.campaign.id}/orders`, { method: 'POST', body: { buyer_id: buyer() }, key });
+        const { data, status } = await api(`/campaigns/${p.campaign.id}/orders`, { method: 'POST', body: visitor() ? undefined : { buyer_id: buyer() }, key });
         saveKey(slot, null);
         feedback.textContent = status === 201 ? `抢购成功！订单 #${data.id} 已预占，请在确认期限内完成模拟成交。` : `已找回订单 #${data.id}（${statusNames[data.status]}），没有重复扣库存。`;
         $('open-orders').hidden = false;
       } catch (err) {
-        if (err.status >= 400 && err.status < 500 && err.status !== 429) saveKey(slot, null);
+        if (err.status >= 400 && err.status < 500 && ![401, 429].includes(err.status)) saveKey(slot, null);
         if (err.status === 429) ui.retryAt = Date.now() + err.retryAfter * 1000;
         throw err;
       }
@@ -342,7 +350,26 @@ $('feature-open').addEventListener('click', (event) => openProduct(event.current
 $('purchase').addEventListener('click', purchase);
 $('open-orders').addEventListener('click', () => { $('detail').close(); location.hash = 'orders'; });
 window.addEventListener('hashchange', route);
-route(); refresh('products');
+async function initializeSession() {
+  $('session-retry').hidden = true;
+  $('session-notice').textContent = '正在初始化演示身份…';
+  try {
+    const { data } = await api('/session', { method: 'POST' });
+    if (!(data.mode === 'local' || (data.mode === 'visitor' && data.scope))) throw new Error('invalid session response');
+    ui.mode = data.mode;
+    ui.scope = data.scope;
+    $('demo-mode').textContent = visitor() ? '访客演示' : '本地演示';
+    $('local-account').hidden = visitor();
+    $('visitor-account').hidden = !visitor();
+    $('session-notice').hidden = true;
+    route();
+  } catch (err) {
+    $('session-notice').textContent = message(err);
+    $('session-retry').hidden = false;
+  }
+}
+$('session-retry').addEventListener('click', initializeSession);
+route(); refresh('products'); initializeSession();
 setInterval(tick, 1000);
 setInterval(() => {
   if (document.hidden || ui.busy) return;

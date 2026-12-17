@@ -40,7 +40,7 @@ func (r *MySQL) Reserve(ctx context.Context, req order.Request, idem order.Idemp
 				return err
 			}
 			if existing != nil {
-				row, err := findOrder(tx, *existing)
+				row, err := findOrder(tx, *existing, req.BuyerID)
 				if err != nil {
 					return err
 				}

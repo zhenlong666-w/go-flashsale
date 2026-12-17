@@ -64,6 +64,7 @@ type Inventory struct {
 }
 
 // Repository receives validated items sorted by SKU; Reserve is atomic.
+// Get and Confirm scope by buyer ID; zero is reserved for the trusted local mode.
 type Repository interface {
 	Products(ctx context.Context) ([]Product, error)
 	RecentOrders(ctx context.Context, buyerID uint64, limit int) ([]Reservation, error)
@@ -71,8 +72,8 @@ type Repository interface {
 	Inventory(ctx context.Context, sku string) (Inventory, error)
 	GetCampaign(ctx context.Context, campaignID uint64) (Campaign, error)
 	CreateCampaign(ctx context.Context, campaign Campaign) (Campaign, error)
-	Get(ctx context.Context, id uint64) (Reservation, error)
-	Confirm(ctx context.Context, id uint64) (Reservation, error)
+	Get(ctx context.Context, id, buyerID uint64) (Reservation, error)
+	Confirm(ctx context.Context, id, buyerID uint64) (Reservation, error)
 }
 
 type Service struct{ repo Repository }
@@ -109,12 +110,12 @@ func (s *Service) Inventory(ctx context.Context, sku string) (Inventory, error) 
 	return s.repo.Inventory(ctx, sku)
 }
 
-func (s *Service) Get(ctx context.Context, id uint64) (Reservation, error) {
-	return s.repo.Get(ctx, id)
+func (s *Service) Get(ctx context.Context, id, buyerID uint64) (Reservation, error) {
+	return s.repo.Get(ctx, id, buyerID)
 }
 
-func (s *Service) Confirm(ctx context.Context, id uint64) (Reservation, error) {
-	return s.repo.Confirm(ctx, id)
+func (s *Service) Confirm(ctx context.Context, id, buyerID uint64) (Reservation, error) {
+	return s.repo.Confirm(ctx, id, buyerID)
 }
 
 func normalize(req Request) (Request, error) {

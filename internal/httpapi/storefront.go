@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerStorefrontAPI(router *gin.Engine, service *order.Service) {
+func registerStorefrontAPI(router *gin.Engine, service *order.Service, protectedRead gin.HandlerFunc) {
 	router.GET("/products", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
@@ -21,11 +21,15 @@ func registerStorefrontAPI(router *gin.Engine, service *order.Service) {
 		}
 		c.JSON(http.StatusOK, products)
 	})
-	router.GET("/orders", func(c *gin.Context) {
-		buyerID, err := strconv.ParseUint(c.Query("buyer_id"), 10, 64)
-		if err != nil || buyerID == 0 {
-			fail(c, http.StatusBadRequest, "invalid_buyer_id")
-			return
+	router.GET("/orders", protectedRead, func(c *gin.Context) {
+		buyerID := c.GetUint64(visitorBuyerKey)
+		if buyerID == 0 { // Only local mode allows caller-selected buyers.
+			var err error
+			buyerID, err = strconv.ParseUint(c.Query("buyer_id"), 10, 64)
+			if err != nil || buyerID == 0 {
+				fail(c, http.StatusBadRequest, "invalid_buyer_id")
+				return
+			}
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()

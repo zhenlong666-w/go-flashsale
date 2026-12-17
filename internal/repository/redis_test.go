@@ -24,7 +24,7 @@ func TestRedisSharedOrderLimit(t *testing.T) {
 		t.Skip("set REDIS_TEST_URL and MYSQL_TEST_DSN to run the two-instance integration test")
 	}
 	clients := [2]*redis.Client{}
-	admissions := [2]httpapi.Admission{}
+	configs := [2]httpapi.Config{}
 	var tag [12]byte
 	if _, err := rand.Read(tag[:]); err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestRedisSharedOrderLimit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ping Redis: %v", err)
 		}
-		admissions[i] = httpapi.Admission{MaxInFlight: 16, RateLimiter: ratelimit.NewRedis(rc, key, 2, window)}
+		configs[i].Admission = httpapi.Admission{MaxInFlight: 16, RateLimiter: ratelimit.NewRedis(rc, key, 2, window)}
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -57,7 +57,7 @@ func TestRedisSharedOrderLimit(t *testing.T) {
 			t.Errorf("delete test quota: %v", err)
 		}
 	})
-	db, client, servers := mysqlTestAPIWithAdmission(t, admissions)
+	db, client, servers := mysqlTestAPIWithConfig(t, configs)
 	buyer, skus := fixtures(t, db, 10)
 	campaignBuyer, campaignSKU := campaignFixtures(t, db, 2)
 	now := dbNow(t, db)

@@ -17,37 +17,47 @@ type Admission struct {
 	RateLimiter OrderRateLimiter
 }
 
-func New(service *order.Service, admission Admission) *gin.Engine {
+type Config struct {
+	Admission Admission
+	Visitors  *VisitorSessions // nil selects trusted local mode
+}
+
+func New(service *order.Service, config Config) *gin.Engine {
+	visitors := config.Visitors
+	protectedRead, protectedWrite := visitors.require(false), visitors.require(true)
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery())
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
-	registerStorefrontAPI(router, service)
+	router.POST("/session", visitors.bootstrap)
+	registerStorefrontAPI(router, service, protectedRead)
 	registerStorefrontPages(router)
-	admitOrder := orderAdmission(admission.MaxInFlight)
-	limitOrder := limitOrderRate(admission.RateLimiter)
-	router.POST("/orders", admitOrder, limitOrder, func(c *gin.Context) {
-		var req order.Request
-		if !bindBody(c, &req) {
-			return
-		}
-		respondOrder(c, func(ctx context.Context, key string) (order.Reservation, bool, error) {
-			return service.Reserve(ctx, req, key)
+	admitOrder := orderAdmission(config.Admission.MaxInFlight)
+	limitOrder := limitOrderRate(config.Admission.RateLimiter)
+	if visitors == nil {
+		router.POST("/orders", admitOrder, limitOrder, func(c *gin.Context) {
+			var req order.Request
+			if !bindBody(c, &req) {
+				return
+			}
+			respondOrder(c, func(ctx context.Context, key string) (order.Reservation, bool, error) {
+				return service.Reserve(ctx, req, key)
+			})
 		})
-	})
-	router.POST("/campaigns", func(c *gin.Context) {
-		var req order.CampaignRequest
-		if !bindBody(c, &req) {
-			return
-		}
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-		defer cancel()
-		campaign, err := service.CreateCampaign(ctx, req)
-		if err != nil {
-			handleError(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, campaign)
-	})
+		router.POST("/campaigns", func(c *gin.Context) {
+			var req order.CampaignRequest
+			if !bindBody(c, &req) {
+				return
+			}
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+			defer cancel()
+			campaign, err := service.CreateCampaign(ctx, req)
+			if err != nil {
+				handleError(c, err)
+				return
+			}
+			c.JSON(http.StatusCreated, campaign)
+		})
+	}
 	router.GET("/campaigns/:id", func(c *gin.Context) {
 		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 		if err != nil || id == 0 {
@@ -63,7 +73,7 @@ func New(service *order.Service, admission Admission) *gin.Engine {
 		}
 		c.JSON(http.StatusOK, campaign)
 	})
-	router.POST("/campaigns/:id/orders", admitOrder, limitOrder, func(c *gin.Context) {
+	router.POST("/campaigns/:id/orders", protectedWrite, admitOrder, limitOrder, func(c *gin.Context) {
 		var req struct {
 			BuyerID uint64 `json:"buyer_id"`
 		}
@@ -72,14 +82,18 @@ func New(service *order.Service, admission Admission) *gin.Engine {
 			fail(c, http.StatusBadRequest, "invalid_campaign_id")
 			return
 		}
-		if !bindBody(c, &req) {
-			return
+		buyer := c.GetUint64(visitorBuyerKey)
+		if visitors == nil {
+			if !bindBody(c, &req) {
+				return
+			}
+			buyer = req.BuyerID
 		}
 		respondOrder(c, func(ctx context.Context, key string) (order.Reservation, bool, error) {
-			return service.ReserveCampaign(ctx, id, req.BuyerID, key)
+			return service.ReserveCampaign(ctx, id, buyer, key)
 		})
 	})
-	orderByID := func(action func(context.Context, uint64) (order.Reservation, error)) gin.HandlerFunc {
+	orderByID := func(action func(context.Context, uint64, uint64) (order.Reservation, error)) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 			if err != nil || id == 0 {
@@ -88,7 +102,7 @@ func New(service *order.Service, admission Admission) *gin.Engine {
 			}
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 			defer cancel()
-			res, err := action(ctx, id)
+			res, err := action(ctx, id, c.GetUint64(visitorBuyerKey))
 			if err != nil {
 				handleError(c, err)
 				return
@@ -96,18 +110,20 @@ func New(service *order.Service, admission Admission) *gin.Engine {
 			c.JSON(http.StatusOK, res)
 		}
 	}
-	router.GET("/orders/:id", orderByID(service.Get))
-	router.POST("/orders/:id/confirm", orderByID(service.Confirm))
-	router.GET("/inventory/:sku", func(c *gin.Context) {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
-		defer cancel()
-		stock, err := service.Inventory(ctx, c.Param("sku"))
-		if err != nil {
-			handleError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, stock)
-	})
+	router.GET("/orders/:id", protectedRead, orderByID(service.Get))
+	router.POST("/orders/:id/confirm", protectedWrite, orderByID(service.Confirm))
+	if visitors == nil {
+		router.GET("/inventory/:sku", func(c *gin.Context) {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+			defer cancel()
+			stock, err := service.Inventory(ctx, c.Param("sku"))
+			if err != nil {
+				handleError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, stock)
+		})
+	}
 	return router
 }
 

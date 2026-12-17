@@ -95,6 +95,27 @@ Invoke-RestMethod @params                    # 409 campaign_buyer_limit
 
 这限制的是**正在处理的下单数**，不是每秒请求数，也不跨实例；两个实例默认各 16 个名额。正确性还是由 MySQL 事务保证，验收测试关闭这一保护，避免把入场拒绝误算成库存冲突。
 
+## 独立访客演练
+
+本机模式供开发者使用，不得通过反向代理公开。本节的访客模式可在本机演练，不代表服务已部署到公网。
+
+1. 初始化一套**与本机和其他业务隔离**的 MySQL 演示库（首次启动空库时按顺序应用 `db/init/*.sql`，这些脚本默认使用 `flashsale` 库名），并使用独立的 Redis DB 或服务。`MYSQL_DSN` 必须明确设置；隔离由部署者保证。
+2. 通过服务端测试夹具给目录商品预置活动时间窗。访客不能开场、调用普通下单接口或直接查看原始库存接口；尚无自动开场和库存恢复。
+3. 在新的 PowerShell 进程中设置配置后启动 API。下面的 `MYSQL_DSN` 是占位符，需换成独立演示库的真实连接。
+
+```powershell
+$env:HTTP_ADDR = '127.0.0.1:18089'
+$env:STOREFRONT_PUBLIC_ORIGIN = 'http://127.0.0.1:18089'
+$env:FLASHSALE_SESSION_KEY = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$env:MYSQL_DSN = '<isolated-demo-mysql-dsn>'
+$env:REDIS_URL = 'redis://127.0.0.1:16379/14'
+go run ./cmd/api
+```
+
+打开与 `STOREFRONT_PUBLIC_ORIGIN` 完全相同的地址（不含末尾斜杠的 Origin 配置）。网页通过 `POST /session` 创建匿名会话；抢购和「我的订单」仅使用该会话标识，不能切换买家，也不能读取或确认他人订单。Cookie 有效期 7 天；清除 Cookie、换浏览器配置或轮换签名密钥都不会继承旧身份，没有账号找回。不要将密钥提交到仓库；同一部署的实例需共享稳定的、随机生成的密钥。
+
+真正上线时，配置浏览器可访问的 HTTPS Origin 和终止 TLS 的反向代理（保留浏览器传来的 `Origin` 请求头）。HTTPS 使用 `Secure`、`HttpOnly` 的 host-only Cookie；HTTP 只允许回环演练。先完成自动开场、公开入口防滥用和部署健康检查，再开放访问。
+
 ## Redis：多实例共享下单限频
 
 ```powershell
@@ -128,6 +149,7 @@ go test -count=1 -v ./...
 - 两个服务并发收到同一 Key，断言只创建一笔订单；再验证改请求内容冲突、缺货回滚不消耗 Key。
 - 同一用户发 24 个不同 Key 到两个实例，断言 `1 × 201`、`23 × 409 campaign_buyer_limit`；验证过期后释放名额、普通下单不能绕开活动、库存锁等待跨过活动结束时间时回滚。
 
+- 两个独立的访客 Cookie 会话在不同实例提交同一幂等 Key，验证各自下单、跨实例可查本人订单、不能冒用身份或越权确认。
 - 用独立的 Redis 客户端连接两个 API 实例，验证共享额度、窗口到期恢复、订单确认不受影响，以及连接失败后幂等重放不重复扣库存。
 
 ## 本机压测
