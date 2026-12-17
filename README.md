@@ -47,6 +47,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 Get-Content -Raw db/init/002_order_expiry.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
 Get-Content -Raw db/init/003_order_idempotency.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
 Get-Content -Raw db/init/004_campaigns.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
+Get-Content -Raw -Encoding utf8 db/init/005_storefront.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 ```
 
 ## 秒杀活动演示

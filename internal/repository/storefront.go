@@ -1,0 +1,62 @@
+package repository
+
+import (
+	"context"
+	"time"
+
+	"flashsale/internal/order"
+)
+
+func (r *MySQL) Products(ctx context.Context) ([]order.Product, error) {
+	var rows []struct {
+		order.Product
+		CampaignID *uint64
+		StartsAt   time.Time
+		EndsAt     time.Time
+	}
+	err := r.db.WithContext(ctx).Table("products AS p").
+		Select("p.*, i.available, i.reserved, i.sold, i.campaign_only, c.id AS campaign_id, c.starts_at, c.ends_at").
+		Joins("JOIN inventory AS i ON i.sku_id = p.sku_id").
+		Joins(`LEFT JOIN campaigns AS c ON c.id = (
+			SELECT a.id FROM campaigns AS a WHERE a.sku_id = p.sku_id ORDER BY a.id DESC LIMIT 1
+		)`).Order("p.display_order, p.sku_id").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	products := make([]order.Product, 0, len(rows))
+	for _, row := range rows {
+		if row.CampaignID != nil {
+			row.Product.Campaign = &order.Campaign{ID: *row.CampaignID, SKUID: row.SKUID, StartsAt: row.StartsAt, EndsAt: row.EndsAt}
+		}
+		products = append(products, row.Product)
+	}
+	return products, nil
+}
+
+func (r *MySQL) RecentOrders(ctx context.Context, buyerID uint64, limit int) ([]order.Reservation, error) {
+	db := r.db.WithContext(ctx)
+	var rows []orderRow
+	if err := db.Table("orders").Where("buyer_id = ?", buyerID).Order("id DESC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	orders := make([]order.Reservation, 0, len(rows))
+	if len(rows) == 0 {
+		return orders, nil
+	}
+	ids := make([]uint64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	var items []orderItemRow
+	if err := db.Table("order_items").Where("order_id IN ?", ids).Order("sku_id").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	byOrder := make(map[uint64][]order.Item, len(rows))
+	for _, item := range items {
+		byOrder[item.OrderID] = append(byOrder[item.OrderID], order.Item{SKUID: item.SKUID, Quantity: item.Quantity})
+	}
+	for _, row := range rows {
+		orders = append(orders, toReservation(row, byOrder[row.ID]))
+	}
+	return orders, nil
+}

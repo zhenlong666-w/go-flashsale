@@ -65,6 +65,8 @@ type Inventory struct {
 
 // Repository receives validated items sorted by SKU; Reserve is atomic.
 type Repository interface {
+	Products(ctx context.Context) ([]Product, error)
+	RecentOrders(ctx context.Context, buyerID uint64, limit int) ([]Reservation, error)
 	Reserve(ctx context.Context, req Request, idem Idempotency) (Reservation, bool, error)
 	Inventory(ctx context.Context, sku string) (Inventory, error)
 	GetCampaign(ctx context.Context, campaignID uint64) (Campaign, error)

@@ -1,0 +1,39 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"time"
+
+	"flashsale/internal/order"
+	"github.com/gin-gonic/gin"
+)
+
+func registerStorefrontAPI(router *gin.Engine, service *order.Service) {
+	router.GET("/products", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		products, err := service.Products(ctx)
+		if err != nil {
+			handleError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, products)
+	})
+	router.GET("/orders", func(c *gin.Context) {
+		buyerID, err := strconv.ParseUint(c.Query("buyer_id"), 10, 64)
+		if err != nil || buyerID == 0 {
+			fail(c, http.StatusBadRequest, "invalid_buyer_id")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		orders, err := service.RecentOrders(ctx, buyerID)
+		if err != nil {
+			handleError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, orders)
+	})
+}
