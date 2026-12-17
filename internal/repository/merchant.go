@@ -230,33 +230,49 @@ func (r *MySQL) MerchantOrders(ctx context.Context, owner uint64) ([]order.Merch
 	return orders, err
 }
 
-// Select distinct order IDs before limiting, then load only this merchant's
-// snapshot lines. A single statement keeps the result consistent without locks.
-func (r *MySQL) MerchantCheckouts(ctx context.Context, owner uint64) ([]order.MerchantCheckout, error) {
+// Page distinct order IDs after scoping to the merchant. The same statement
+// then loads only this merchant's snapshots, so status and page membership
+// come from the same consistent read. The lookahead may contain multiple lines.
+func (r *MySQL) MerchantCheckouts(ctx context.Context, owner uint64, query order.CheckoutQuery) ([]order.MerchantCheckout, uint64, error) {
 	rows := []struct {
 		OrderID            uint64
 		Status             order.CheckoutStatus
 		CreatedAt          time.Time
 		order.CheckoutItem `gorm:"embedded"`
 	}{}
-	if err := r.db.WithContext(ctx).Raw(`WITH recent AS (
-		SELECT DISTINCT i.order_id FROM products p JOIN checkout_items i ON i.sku_id = p.sku_id
-		WHERE p.merchant_id = ? ORDER BY i.order_id DESC LIMIT 30
-	)
-	SELECT o.id AS order_id, o.status, o.created_at, i.sku_id, i.name, i.quantity, i.unit_price_cents
-	FROM recent JOIN checkout_orders o ON o.id = recent.order_id
-	JOIN checkout_items i ON i.order_id = o.id JOIN products p ON p.sku_id = i.sku_id AND p.merchant_id = ?
-	ORDER BY o.id DESC, i.sku_id`, owner, owner).Scan(&rows).Error; err != nil {
-		return nil, err
+	candidate := `SELECT DISTINCT i.order_id FROM products p JOIN checkout_items i ON i.sku_id = p.sku_id`
+	if query.Status != "" {
+		candidate += ` JOIN checkout_orders c ON c.id = i.order_id`
 	}
-	result := make([]order.MerchantCheckout, 0, 30)
+	candidate += ` WHERE p.merchant_id = ?`
+	args := []any{owner}
+	if query.Before != 0 {
+		candidate += ` AND i.order_id < ?`
+		args = append(args, query.Before)
+	}
+	if query.Status != "" {
+		candidate += ` AND c.status = ?`
+		args = append(args, query.Status)
+	}
+	args = append(args, query.Limit+1, owner)
+	if err := r.db.WithContext(ctx).Raw(`WITH page AS (`+candidate+` ORDER BY i.order_id DESC LIMIT ?)
+	SELECT o.id AS order_id, o.status, o.created_at, i.sku_id, i.name, i.quantity, i.unit_price_cents
+	FROM page JOIN checkout_orders o ON o.id = page.order_id
+	JOIN checkout_items i ON i.order_id = o.id JOIN products p ON p.sku_id = i.sku_id AND p.merchant_id = ?
+	ORDER BY o.id DESC, i.sku_id`, args...).Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	result := make([]order.MerchantCheckout, 0, query.Limit)
 	for _, row := range rows {
 		if len(result) == 0 || result[len(result)-1].OrderID != row.OrderID {
+			if len(result) == query.Limit {
+				return result, result[len(result)-1].OrderID, nil
+			}
 			result = append(result, order.MerchantCheckout{OrderID: row.OrderID, Status: row.Status, CreatedAt: row.CreatedAt})
 		}
 		entry := &result[len(result)-1]
 		entry.Items = append(entry.Items, row.CheckoutItem)
 		entry.ShopCents += uint64(row.UnitPriceCents) * uint64(row.Quantity)
 	}
-	return result, nil
+	return result, 0, nil
 }

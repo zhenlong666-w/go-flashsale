@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"flashsale/internal/accounts"
@@ -69,7 +70,15 @@ func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.Merchan
 	}))
 	if checkoutEnabled {
 		group.GET("/checkout-orders", read, run(http.StatusOK, func(c *gin.Context, ctx context.Context) (any, error) {
-			return service.Checkouts(ctx, owner(c))
+			query, ok := checkoutQuery(c)
+			if !ok {
+				return nil, order.ErrInvalidOrder
+			}
+			rows, next, err := service.Checkouts(ctx, owner(c), query)
+			if err == nil && next != 0 {
+				c.Header("X-Checkout-Next-Before", strconv.FormatUint(next, 10))
+			}
+			return rows, err
 		}))
 	}
 	group.POST("/products", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {

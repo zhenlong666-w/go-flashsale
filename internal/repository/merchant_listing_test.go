@@ -144,7 +144,7 @@ func TestMySQLMerchantListing(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(history, func(o order.CheckoutOrder) bool { return o.ID == original.ID && slices.Equal(o.Items, original.Items) }) {
 		t.Fatalf("buyer history: %+v %v", history, err)
 	}
-	shopOrders, err := merchant.Checkouts(ctx, owner)
+	shopOrders, _, err := merchant.Checkouts(ctx, owner, order.CheckoutQuery{})
 	if err != nil || !slices.ContainsFunc(shopOrders, func(o order.MerchantCheckout) bool {
 		return o.OrderID == original.ID && slices.Equal(o.Items, original.Items)
 	}) {

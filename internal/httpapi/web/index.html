@@ -128,9 +128,23 @@
         </div>
         <div class="merchant-order-panels">
           <section id="merchant-checkout-panel" class="merchant-panel" hidden>
-            <h2>店铺普通订单 <small>最近 30 笔</small></h2>
+            <h2>店铺普通订单</h2>
             <p class="small muted">仅显示本店商品与小计；履约状态按买家的整张订单显示。</p>
+            <div class="checkout-toolbar">
+              <label for="merchant-checkout-status">履约状态
+                <select id="merchant-checkout-status">
+                  <option value="">全部状态</option>
+                  <option value="pending_shipment">待发货</option>
+                  <option value="shipped">已发货</option>
+                  <option value="received">已签收</option>
+                  <option value="cancelled">已取消</option>
+                </select>
+              </label>
+              <button id="merchant-checkout-refresh" type="button" class="secondary">刷新订单</button>
+            </div>
+            <p id="merchant-checkout-info" class="small muted" role="status"></p>
             <div id="merchant-checkout-orders" class="merchant-list"></div>
+            <div class="checkout-toolbar"><button id="merchant-checkout-more" type="button" class="secondary" hidden>加载更多</button></div>
           </section>
           <section class="merchant-panel"><h2>店铺秒杀订单 <small>最近 30 笔</small></h2><div id="merchant-orders" class="merchant-list"></div></section>
         </div>

@@ -85,17 +85,25 @@ func (s *CheckoutService) Submit(ctx context.Context, buyerID uint64, lines []Ca
 	return s.repo.Checkout(ctx, buyerID, lines, Idempotency{Key: key, Digest: sha256.Sum256(data)})
 }
 
-func (s *CheckoutService) List(ctx context.Context, buyerID uint64, query CheckoutQuery) ([]CheckoutOrder, uint64, error) {
-	if buyerID == 0 || query.Limit < 0 || query.Limit > MaxCheckoutPage {
-		return nil, 0, ErrInvalidOrder
+func (query CheckoutQuery) normalized() (CheckoutQuery, bool) {
+	if query.Limit < 0 || query.Limit > MaxCheckoutPage {
+		return CheckoutQuery{}, false
 	}
 	switch query.Status {
 	case "", CheckoutPendingShipment, CheckoutShipped, CheckoutReceived, CheckoutCancelled:
 	default:
-		return nil, 0, ErrInvalidOrder
+		return CheckoutQuery{}, false
 	}
 	if query.Limit == 0 {
 		query.Limit = MaxCheckoutPage
+	}
+	return query, true
+}
+
+func (s *CheckoutService) List(ctx context.Context, buyerID uint64, query CheckoutQuery) ([]CheckoutOrder, uint64, error) {
+	query, ok := query.normalized()
+	if buyerID == 0 || !ok {
+		return nil, 0, ErrInvalidOrder
 	}
 	return s.repo.ListCheckouts(ctx, buyerID, query)
 }

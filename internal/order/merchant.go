@@ -102,7 +102,7 @@ type MerchantRepository interface {
 	SetMerchantPrice(context.Context, uint64, string, MerchantPriceRequest) (MerchantPrice, error)
 	MerchantProducts(context.Context, uint64) ([]Product, error)
 	MerchantOrders(context.Context, uint64) ([]MerchantOrder, error)
-	MerchantCheckouts(context.Context, uint64) ([]MerchantCheckout, error)
+	MerchantCheckouts(context.Context, uint64, CheckoutQuery) ([]MerchantCheckout, uint64, error)
 }
 
 type MerchantService struct{ repo MerchantRepository }
@@ -184,9 +184,10 @@ func (s *MerchantService) Orders(ctx context.Context, owner uint64) ([]MerchantO
 	return s.repo.MerchantOrders(ctx, owner)
 }
 
-func (s *MerchantService) Checkouts(ctx context.Context, owner uint64) ([]MerchantCheckout, error) {
-	if owner == 0 {
-		return nil, ErrInvalidOrder
+func (s *MerchantService) Checkouts(ctx context.Context, owner uint64, query CheckoutQuery) ([]MerchantCheckout, uint64, error) {
+	query, ok := query.normalized()
+	if owner == 0 || !ok {
+		return nil, 0, ErrInvalidOrder
 	}
-	return s.repo.MerchantCheckouts(ctx, owner)
+	return s.repo.MerchantCheckouts(ctx, owner, query)
 }

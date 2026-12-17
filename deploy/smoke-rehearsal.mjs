@@ -336,7 +336,30 @@ async function merchantSmoke() {
   const left = (await catalog()).find((p) => p.sku_id === regular.sku_id);
   assert.equal(left.available, 1);
   assert.equal(left.sold, 2);
-  console.log('HTTPS merchant verified: flash sale, store isolation, regular listing without a campaign, mixed-cart checkout, and isolated shop order slices.');
+  const sellerOrders = '/merchant/checkout-orders';
+  for (const query of ['?status=unknown', '?before=0', '?before=18446744073709551616', '?limit=31', '?limit=1&limit=2', '?merchant_id=1']) {
+    assert.equal(JSON.parse((await expect(400, sellerOrders + query, options(aCookie))).body).error, 'invalid_request');
+  }
+  const remaining = JSON.parse((await expect(201, '/checkout/orders', options(uCookie, { method: 'POST', key: randomUUID(), json: {
+    items: [{ sku_id: regular.sku_id, quantity: 1, expected_price_cents: 2599 }],
+  } }))).body);
+  const first = await expect(200, `${sellerOrders}?limit=1`, options(aCookie));
+  const next = first.headers['x-checkout-next-before'];
+  assert.equal(first.headers['cache-control'], 'no-store');
+  assert.equal(next, String(remaining.id));
+  assert.deepEqual(JSON.parse(first.body).map((o) => o.order_id), [next]);
+  const tailURL = `${sellerOrders}?before=${next}&limit=1`;
+  const tail = await expect(200, tailURL, options(aCookie));
+  assert.equal(tail.headers['x-checkout-next-before'], undefined);
+  assert.deepEqual(JSON.parse(tail.body).map((o) => o.order_id), [String(receipt.id)]);
+  assert.deepEqual(JSON.parse((await expect(200, tailURL, options(cCookie))).body), []);
+  const otherShop = await expect(200, `${sellerOrders}?limit=1`, options(bCookie));
+  assert.equal(otherShop.headers['x-checkout-next-before'], undefined);
+  assert.deepEqual(JSON.parse(otherShop.body).map((o) => o.order_id), [String(receipt.id)]);
+  const emptyFilter = await expect(200, `${sellerOrders}?status=received&limit=1`, options(aCookie));
+  assert.deepEqual(JSON.parse(emptyFilter.body), []);
+  assert.equal(emptyFilter.headers['x-checkout-next-before'], undefined);
+  console.log('HTTPS merchant verified: mixed-cart isolation, scoped pagination, status filter, invalid queries and shop order snapshots.');
 }
 
 async function restockSmoke() {

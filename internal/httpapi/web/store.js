@@ -472,20 +472,68 @@ function merchantLists(products, orders) {
   }));
   if (!orders.length) $('merchant-orders').append(element('p', 'muted', '当前没有店铺秒杀订单。'));
 }
-function merchantCheckoutList(orders) {
+const merchantCheckoutStates = { pending_shipment: '待发货', shipped: '已发货', received: '已签收', cancelled: '已取消' };
+const merchantCheckoutPage = { before: null, revision: 0 };
+function resetMerchantCheckout() {
+  merchantCheckoutPage.revision++;
+  merchantCheckoutPage.before = null;
+  $('merchant-checkout-status').value = '';
+  $('merchant-checkout-orders').replaceChildren();
+  $('merchant-checkout-info').textContent = '';
+  $('merchant-checkout-more').hidden = true;
+  $('merchant-checkout-panel').hidden = true;
+}
+function merchantCheckoutList(orders, append) {
   const list = $('merchant-checkout-orders');
-  list.replaceChildren(...orders.map((o) => {
+  const cards = orders.map((o) => {
     const card = element('article', 'merchant-entry');
     const heading = element('div', 'order-card');
-    heading.append(element('h3', '', `订单 #${o.order_id}`), element('span', 'tag', checkoutStatuses[o.status]?.[0] ?? '状态未知'));
+    heading.append(element('h3', '', `订单 #${o.order_id}`), element('span', 'tag', merchantCheckoutStates[o.status] ?? '状态未知'));
     const items = element('ul', 'shop-order-lines');
     items.append(...o.items.map((i) => element('li', 'small', `${i.name} × ${i.quantity} · 单价 ${price.format(i.unit_price_cents / 100)}`)));
     card.append(heading, element('p', 'small muted', new Date(o.created_at).toLocaleString('zh-CN')), items,
       element('strong', '', `本店小计 ${price.format(o.shop_cents / 100)}`));
     return card;
-  }));
-  if (!orders.length) list.append(element('p', 'muted', '当前没有店铺普通订单。'));
+  });
+  if (append) list.append(...cards); else list.replaceChildren(...cards);
 }
+async function loadMerchantCheckouts({ append = false } = {}) {
+  if (!onMerchant() || !merchant() || !ui.checkoutEnabled || (append && !merchantCheckoutPage.before)) return;
+  const owner = scope(), revision = ++merchantCheckoutPage.revision;
+  const current = () => onMerchant() && owner === scope() && revision === merchantCheckoutPage.revision;
+  const filter = $('merchant-checkout-status').value;
+  const query = new URLSearchParams({ limit: '6' });
+  const more = $('merchant-checkout-more'), feedback = $('merchant-checkout-info');
+  if (filter) query.set('status', filter);
+  if (append) {
+    query.set('before', merchantCheckoutPage.before);
+  } else {
+    merchantCheckoutPage.before = null;
+    more.hidden = true;
+    $('merchant-checkout-orders').replaceChildren();
+  }
+  more.disabled = true;
+  feedback.textContent = '正在读取店铺订单…';
+  try {
+    const { data, headers } = await api(`/merchant/checkout-orders?${query}`, { identity: identity() });
+    if (!current()) return;
+    merchantCheckoutList(data, append);
+    merchantCheckoutPage.before = headers.get('X-Checkout-Next-Before');
+    const count = $('merchant-checkout-orders').childElementCount;
+    feedback.textContent = count === 0 ? '没有符合条件的订单。' :
+      `已显示 ${count} 笔${merchantCheckoutPage.before ? '' : '，没有更多订单'}。`;
+  } catch (err) {
+    if (current() && !sessionChanged(err)) feedback.textContent = message(err);
+  } finally {
+    if (current()) {
+      more.hidden = !merchantCheckoutPage.before;
+      more.disabled = false;
+    }
+  }
+}
+$('merchant-checkout-status').addEventListener('change', () => loadMerchantCheckouts());
+$('merchant-checkout-refresh').addEventListener('click', () => loadMerchantCheckouts());
+$('merchant-checkout-more').addEventListener('click', () => loadMerchantCheckouts({ append: true }));
 async function renderMerchant() {
   const revision = ++ui.merchantRevision;
   const info = $('merchant-info');
@@ -502,12 +550,11 @@ async function renderMerchant() {
   const current = () => revision === ui.merchantRevision && onMerchant();
   try {
     const options = { identity: identity() };
-    const [products, orders, checkouts] = await Promise.all([api('/merchant/products', options),
-      api('/merchant/orders', options), ui.checkoutEnabled ? api('/merchant/checkout-orders', options) : null]);
+    const [products, orders] = await Promise.all([api('/merchant/products', options),
+      api('/merchant/orders', options), loadMerchantCheckouts()]);
     if (!current()) return;
     merchantLists(products.data, orders.data);
-    $('merchant-checkout-panel').hidden = !checkouts;
-    merchantCheckoutList(checkouts?.data ?? []);
+    $('merchant-checkout-panel').hidden = !ui.checkoutEnabled;
     $('merchant-workspace').hidden = false;
     info.textContent = '';
   } catch (err) {
@@ -1066,6 +1113,7 @@ function route() {
   else if ($('checkout-detail-dialog').open) clearCheckoutDetail();
   if (onCart()) { renderCart(); window.scrollTo(0, 0); }
   if (onMerchant()) { renderMerchant(); window.scrollTo(0, 0); }
+  else merchantCheckoutPage.revision++;
   if (storeChanged && !$('shop').hidden && location.hash !== '#catalog') {
     $(inStore ? 'seller-title' : 'shop-title').focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -1144,8 +1192,7 @@ async function initializeSession({ landing = false } = {}) {
   $('merchant-workspace').hidden = true;
   $('merchant-products').replaceChildren();
   $('merchant-orders').replaceChildren();
-  $('merchant-checkout-orders').replaceChildren();
-  $('merchant-checkout-panel').hidden = true;
+  resetMerchantCheckout();
   $('merchant-feedback').textContent = '';
   $('publish-form').reset();
   syncPublishFields();

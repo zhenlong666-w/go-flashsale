@@ -220,9 +220,13 @@ func TestMySQLMerchantCheckoutSlices(t *testing.T) {
 		owner, subtotal uint64
 		items           int
 	}{{owner, 2100, 2}, {other, 500, 1}} {
-		rows, err := b.Checkouts(ctx, scope.owner)
-		if err != nil || len(rows) != 30 {
-			t.Fatalf("checkout slices for %d: len=%d err=%v", scope.owner, len(rows), err)
+		rows, next, err := b.Checkouts(ctx, scope.owner, order.CheckoutQuery{})
+		if err != nil || len(rows) != 30 || next != all[1].ID {
+			t.Fatalf("checkout slices for %d: len=%d next=%d err=%v", scope.owner, len(rows), next, err)
+		}
+		tail, last, err := b.Checkouts(ctx, scope.owner, order.CheckoutQuery{Before: next})
+		if err != nil || last != 0 || len(tail) != 1 || tail[0].OrderID != all[0].ID || len(tail[0].Items) != scope.items {
+			t.Fatalf("last page: %+v next=%d err=%v", tail, last, err)
 		}
 		for i, row := range rows {
 			want := all[30-i]
@@ -242,8 +246,29 @@ func TestMySQLMerchantCheckoutSlices(t *testing.T) {
 			}
 		}
 	}
-	if rows, err := b.Checkouts(ctx, empty); err != nil || len(rows) != 0 {
-		t.Fatalf("unrelated merchant: %+v %v", rows, err)
+	if rows, next, err := b.Checkouts(ctx, empty, order.CheckoutQuery{Before: all[30].ID, Limit: 1}); err != nil || next != 0 || len(rows) != 0 {
+		t.Fatalf("unrelated merchant: %+v next=%d err=%v", rows, next, err)
+	}
+	if rows, next, err := b.Checkouts(ctx, owner, order.CheckoutQuery{Status: order.CheckoutCancelled, Limit: 1}); err != nil || next != 0 || len(rows) != 1 || rows[0].OrderID != all[30].ID || len(rows[0].Items) != 2 {
+		t.Fatalf("cancelled filter: %+v next=%d err=%v", rows, next, err)
+	}
+	if rows, next, err := b.Checkouts(ctx, owner, order.CheckoutQuery{Status: order.CheckoutReceived, Limit: 1}); err != nil || next != 0 || len(rows) != 0 {
+		t.Fatalf("empty filter: %+v next=%d err=%v", rows, next, err)
+	}
+	pending := order.CheckoutQuery{Status: order.CheckoutPendingShipment, Limit: 2}
+	page, next, err := b.Checkouts(ctx, owner, pending)
+	if err != nil || len(page) != 2 || page[0].OrderID != all[29].ID || next != all[28].ID || page[1].OrderID != next || len(page[1].Items) != 2 {
+		t.Fatalf("filter before paging: %+v next=%d err=%v", page, next, err)
+	}
+	// A newer order visible to this shop is inserted between page requests.
+	writer := order.NewCheckoutService(repository.NewMySQL(db))
+	if _, replay, err := writer.Submit(ctx, buyer, []order.CartLine{y}, "newer-between-pages"); err != nil || replay {
+		t.Fatalf("insert after first page: replay=%v err=%v", replay, err)
+	}
+	pending.Before = next
+	page, next, err = b.Checkouts(ctx, owner, pending)
+	if err != nil || len(page) != 2 || page[0].OrderID != all[27].ID || next != all[26].ID || page[1].OrderID != next || len(page[1].Items) != 2 {
+		t.Fatalf("cursor shifted after insert: %+v next=%d err=%v", page, next, err)
 	}
 }
 
