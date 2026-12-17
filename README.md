@@ -69,6 +69,7 @@ Invoke-RestMethod "http://127.0.0.1:8080/orders/$($order.id)/confirm" -Method Po
 | --- | --- | --- |
 | 商户上架 | 从会话取店铺身份；商品和库存用一个事务创建，仅秒杀商品同时创建首场活动 | [`httpapi/merchant.go`](internal/httpapi/merchant.go)、[`repository/merchant.go`](internal/repository/merchant.go) |
 | 跨店购物车的商户视图 | `GET /merchant/checkout-orders` 只返回会话店铺的商品快照与本店小计，不返回买家身份、整单金额或其他店铺商品；状态仍是整单状态 | [`repository/merchant.go`](internal/repository/merchant.go) |
+| 普通商品补库存 | `POST /merchant/products/:sku/restocks`，`Idempotency-Key` + `{ "quantity": 6 }`。仅本店普通 SKU；首次 `201`、同键同数量 `200`、不同数量 `409`。`available_after` 是原操作回执，不等于当前可购量。 | [`repository/merchant.go`](internal/repository/merchant.go)、[真库并发测试](internal/repository/merchant_restock_test.go) |
 | 商户并发开下一场 | 同 SKU 锁库存行，锁内读取 MySQL 时间并查重；上一轮仍有预占或未结束时拒绝；加库存与新建场次同事务 | [`repository/merchant.go`](internal/repository/merchant.go) |
 | 秒杀库存与重复请求 | Go channel 做准入，Redis 限频；MySQL 按买家与请求键去重、条件更新库存，事务写入订单 | [`httpapi/admission.go`](internal/httpapi/admission.go)、[`repository/mysql.go`](internal/repository/mysql.go) |
 | 确认和过期回补 | 两条路径按同一订单行锁竞争，只有一次状态变化能移动预占库存 | [`repository/lifecycle.go`](internal/repository/lifecycle.go)、[`expiry/worker.go`](internal/expiry/worker.go) |
@@ -90,6 +91,7 @@ Get-Content -Raw -Encoding utf8 db/init/008_merchant_storefront.sql | docker com
 Get-Content -Raw -Encoding utf8 db/init/009_checkout.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/011_checkout_cancellation.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/012_merchant_restock.sql | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 ```
 
 ## HTTPS 演练与部署
@@ -101,7 +103,7 @@ Get-Content -Raw -Encoding utf8 db/init/011_checkout_cancellation.sql | docker c
 部署版首页点击「登录 / 注册」，选择「注册用户」或「注册商户」，注册成功后登录。两类账号共用登录入口，用户名唯一且不区分大小写。请使用独立的演示密码，不要使用其他网站的密码。
 
 - **普通用户**：可抢购、模拟确认并在另一浏览器登录后查看自己的订单。
-- **商户**：注册时填写店铺名，登录默认进入「商户工作台」。可上架普通商品或附带首场活动的秒杀商品；秒杀商品可在前场结束且无预占订单后追加库存及开启下一场、分别查看最近 30 笔本店秒杀订单和包含本店商品的普通订单。跨店订单只展示本店商品和小计，发货、取消及收货仍基于整单。商户账号不能抢购，也不能管理其他店铺或平台自营商品。
+- **商户**：注册时填写店铺名，登录默认进入「商户工作台」。可上架普通商品或附带首场活动的秒杀商品；普通商品可在工作台补库存（每次 1–1000 件）；秒杀商品可在前场结束且无预占订单后追加库存及开启下一场、分别查看最近 30 笔本店秒杀订单和包含本店商品的普通订单。跨店订单只展示本店商品和小计，发货、取消及收货仍基于整单。商户账号不能抢购，也不能管理其他店铺或平台自营商品。
 - **访客**：仍可免注册抢购，访客订单不合并到账号。退出登录会撤销当前会话，不影响另一浏览器中独立登录的会话。
 
 Docker 部署版默认开启账号（`STOREFRONT_ACCOUNTS=1`）；普通 HTTP 开发版保留买家切换，不提供账号注册。密码使用随机盐和 Argon2id；账号使用 7 天有效的独立会话 Cookie，HTTPS 下为 `Secure`、`HttpOnly`，MySQL 只存令牌摘要。注册/登录由 Redis 按来源限频，登录也按用户名限频。这是演示账号，不收手机号、邮箱或实名资料，没有密码找回。
@@ -137,7 +139,7 @@ node deploy/smoke-rehearsal.mjs --accounts
 
 ### 已有 MySQL 卷升级
 
-空卷会自动执行 `db/init`；旧卷不会。启用普通购物车的 API 启动前会检查订单及履约字段，缺迁移时会退出，不会启动 HTTP 或发货 worker。若 API 不就绪，先查 `docker compose ... logs --tail=50 api`；看到 `checkout schema not ready` 时，确认连接的是正确的库，补齐缺失迁移再重启。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。再执行 `011_checkout_cancellation.sql` 一次开启订单取消。按实际版本只执行缺少的迁移；已应用到 `010` 的库只需执行 `011`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
+空卷会自动执行 `db/init`；旧卷不会。启用普通购物车的 API 启动前会检查订单及履约字段，缺迁移时会退出，不会启动 HTTP 或发货 worker。若 API 不就绪，先查 `docker compose ... logs --tail=50 api`；看到 `checkout schema not ready` 时，确认连接的是正确的库，补齐缺失迁移再重启。先备份并验证可还原；已有 `001`–`005` 的部署在升级新 API 前，登录该部署的 MySQL 容器，应用 `006_accounts.sql` 一次。然后应用可重跑的 `007_catalog_text_encoding.sql` 修复旧内置商品的乱码。再执行 `008_merchant_storefront.sql` 一次添加商户归属与查询索引。执行 `009_checkout.sql` 一次添加普通订单表和两件普通商品，再执行 `010_checkout_fulfillment.sql` 一次为普通订单开启履约。再执行 `011_checkout_cancellation.sql` 一次开启订单取消。最后执行可重跑的 `012_merchant_restock.sql` 添加普通商品补货记录；缺此表时启用商户账号的 API 会报 `merchant schema not ready`。按实际版本只执行缺少的迁移；已应用到 `011` 的库只需执行 `012`。旧普通订单会进入待发货，由新版 Go 后台按创建时间分批处理。以下是独立演练栈示例，**不要**将演练与正式部署指向同一数据卷：
 
 ```powershell
 docker @rehearsal up -d --wait mysql
@@ -147,6 +149,7 @@ Get-Content -Raw -Encoding utf8 db/init/008_merchant_storefront.sql | docker @re
 Get-Content -Raw -Encoding utf8 db/init/009_checkout.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/010_checkout_fulfillment.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 Get-Content -Raw -Encoding utf8 db/init/011_checkout_cancellation.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
+Get-Content -Raw -Encoding utf8 db/init/012_merchant_restock.sql | docker @rehearsal exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --default-character-set=utf8mb4 -uroot'
 # 确认 SQL 成功后再启动新版 API。
 docker @rehearsal up -d --build --wait
 ```

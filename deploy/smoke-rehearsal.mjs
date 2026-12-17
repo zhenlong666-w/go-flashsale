@@ -69,6 +69,7 @@ if (args.includes('--cancel')) await cancellationSmoke();
 else if (args.includes('--checkout')) await checkoutSmoke();
 else if (args.includes('--history')) await checkoutHistorySmoke();
 else if (args.includes('--merchant')) await merchantSmoke();
+else if (args.includes('--restock')) await restockSmoke();
 else if (args.includes('--accounts')) await accountsSmoke();
 else await orderSmoke();
 
@@ -326,6 +327,43 @@ async function merchantSmoke() {
   assert.equal(left.available, 1);
   assert.equal(left.sold, 2);
   console.log('HTTPS merchant verified: flash sale, store isolation, regular listing without a campaign, mixed-cart checkout, and isolated shop order slices.');
+}
+
+async function restockSmoke() {
+  const id = randomUUID().slice(0, 8);
+  const options = (cookie, extra) => ({ cookie, ...extra });
+  async function createAccount(role, prefix) {
+    const json = { username: `${prefix}_${id}`, password: randomUUID() };
+    const store = role === 'merchant' ? { store_name: '补货验收店' } : {};
+    await expect(201, `/auth/register/${role}`, { method: 'POST', json: { ...json, ...store } });
+    return secureCookie(await expect(200, '/auth/login', { method: 'POST', json }), '__Host-flashsale_account');
+  }
+  const aCookie = await createAccount('merchant', 'restocka');
+  const bCookie = await createAccount('merchant', 'restockb');
+  const uCookie = await createAccount('user', 'restockbuyer');
+  const regularBody = { name: `补货验收 ${id}`, description: '库存验收', category: '演示配件', price_cents: 1000, stock: 3, sale_type: 'regular' };
+  const body = { ...regularBody, sale_type: 'flash_sale', delay_minutes: 0, duration_minutes: 1 };
+  const catalog = async () => JSON.parse((await expect(200, '/products')).body);
+  const restockProduct = JSON.parse((await expect(201, '/merchant/products',
+    options(aCookie, { method: 'POST', json: { ...regularBody, name: `补货验收 ${id}` } }))).body);
+  const restock = `/merchant/products/${restockProduct.sku_id}/restocks`;
+  const delivery = { method: 'POST', key: randomUUID(), json: { quantity: 4 } };
+  await expect(401, restock, delivery);
+  await expect(403, restock, options(uCookie, delivery));
+  await expect(404, restock, options(bCookie, delivery));
+  await expect(403, restock, options(aCookie, { ...delivery, site: 'https://example.invalid' }));
+  await expect(400, restock, options(aCookie, { ...delivery, key: undefined }));
+  await expect(400, restock, options(aCookie, { ...delivery, json: { quantity: 0 } }));
+  const flashB = JSON.parse((await expect(201, '/merchant/products', options(bCookie, { method: 'POST', json: body }))).body);
+  const flashOnly = await expect(409, `/merchant/products/${flashB.sku_id}/restocks`, options(bCookie, delivery));
+  assert.equal(JSON.parse(flashOnly.body).error, 'merchant_flash_sale_product');
+  const restocked = JSON.parse((await expect(201, restock, options(aCookie, delivery))).body);
+  assert.deepEqual(restocked, { sku_id: restockProduct.sku_id, quantity: 4, available_after: 7 });
+  assert.deepEqual(JSON.parse((await expect(200, restock, options(aCookie, delivery))).body), restocked);
+  const collision = await expect(409, restock, options(aCookie, { ...delivery, json: { quantity: 5 } }));
+  assert.equal(JSON.parse(collision.body).error, 'idempotency_conflict');
+  assert.equal((await catalog()).find((p) => p.sku_id === restockProduct.sku_id).available, 7);
+  console.log('HTTPS restock verified: authorization, regular stock only, exact replay, and quantity conflict.');
 }
 
 async function checkoutSmoke() {

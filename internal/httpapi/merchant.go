@@ -79,6 +79,32 @@ func (a *accountAPI) registerMerchant(r *gin.RouterGroup, service *order.Merchan
 		}
 		return service.Publish(ctx, owner(c), req)
 	}))
+	group.POST("/products/:sku/restocks", write, limiter, func(c *gin.Context) {
+		keys := c.Request.Header.Values("Idempotency-Key")
+		if len(keys) != 1 || keys[0] == "" {
+			fail(c, http.StatusBadRequest, "invalid_idempotency_key")
+			return
+		}
+		var req struct {
+			Quantity int64 `json:"quantity"`
+		}
+		if !bindStrictBody(c, &req) {
+			fail(c, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		receipt, replay, err := service.Restock(ctx, owner(c), c.Param("sku"), req.Quantity, keys[0])
+		if err != nil {
+			handleError(c, err)
+			return
+		}
+		status := http.StatusCreated
+		if replay {
+			status = http.StatusOK
+		}
+		c.JSON(status, receipt)
+	})
 	group.POST("/products/:sku/campaigns", write, limiter, run(http.StatusCreated, func(c *gin.Context, ctx context.Context) (any, error) {
 		var req order.MerchantRoundRequest
 		if !bindStrictBody(c, &req) {

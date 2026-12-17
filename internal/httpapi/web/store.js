@@ -31,6 +31,7 @@ const errors = {
   auth_busy: '账号服务繁忙，请稍后重试。',
   buyer_role_required: '商户账号不能抢购或查看买家订单。',
   merchant_regular_product: '普通商品不能开启秒杀场次。',
+  merchant_flash_sale_product: '秒杀商品请在开启下一场时补货。',
   merchant_campaign_busy: '本商品已有未结束的秒杀，或还有待确认订单。',
   merchant_catalog_limit: '演示店铺最多上架 20 件商品。',
   merchant_product_not_found: '该商品不属于当前店铺。',
@@ -418,6 +419,11 @@ function merchantLists(products, orders) {
         $('round-dialog').showModal();
       });
       card.append(action);
+    } else {
+      const action = element('button', 'secondary', '补库存');
+      action.type = 'button';
+      action.addEventListener('click', () => openRestock(p));
+      card.append(action);
     }
     return card;
   }));
@@ -520,6 +526,81 @@ $('round-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   merchantWrite(form, `/merchant/products/${encodeURIComponent(form.dataset.sku)}/campaigns`, roundFields(form), $('round-feedback'), '已开启新场次。');
+});
+const restocks = new Map();
+const restockSlot = (sku) => `flashsale:restock:v1:${scope()}:${sku}`;
+function pendingRestock(slot) {
+  if (restocks.has(slot)) return restocks.get(slot);
+  try {
+    const attempt = JSON.parse(sessionStorage.getItem(slot));
+    if (attempt && typeof attempt.key === 'string' && Number.isInteger(attempt.quantity) &&
+        attempt.quantity >= 1 && attempt.quantity <= 1000) return attempt;
+  } catch { /* optional storage */ }
+  return null;
+}
+function saveRestock(slot, attempt) {
+  if (attempt) restocks.set(slot, attempt);
+  else restocks.delete(slot);
+  try {
+    if (attempt) sessionStorage.setItem(slot, JSON.stringify(attempt));
+    else sessionStorage.removeItem(slot);
+  } catch { /* in-memory retry still works */ }
+}
+function openRestock(product) {
+  const form = $('restock-form');
+  if (!merchant() || form.dataset.saving) return;
+  const attempt = pendingRestock(restockSlot(product.sku_id));
+  form.reset();
+  form.dataset.sku = product.sku_id;
+  form.elements.quantity.readOnly = Boolean(attempt);
+  if (attempt) form.elements.quantity.value = attempt.quantity;
+  $('restock-product').textContent = `${product.name} · 当前可购 ${product.available} 件`;
+  $('restock-feedback').textContent = attempt ? '上次补货尚未确认，请重试原请求，不会重复入库。' : '';
+  form.querySelector('[type="submit"]').textContent = attempt ? '重试本次补货' : '确认补货';
+  $('restock-dialog').showModal();
+}
+$('restock-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!merchant() || form.dataset.saving || !form.dataset.sku) return;
+  const owner = scope(), sku = form.dataset.sku, slot = restockSlot(sku);
+  const input = form.elements.quantity, button = form.querySelector('[type="submit"]'), feedback = $('restock-feedback');
+  const attempt = pendingRestock(slot) ?? { key: crypto.randomUUID(), quantity: Number(input.value) };
+  saveRestock(slot, attempt);
+  form.dataset.saving = '1';
+  input.readOnly = button.disabled = true;
+  feedback.textContent = '正在提交…';
+  try {
+    const { data, status } = await api(`/merchant/products/${encodeURIComponent(sku)}/restocks`, {
+      method: 'POST', body: { quantity: attempt.quantity }, key: attempt.key, identity: identity(),
+    });
+    saveRestock(slot, null);
+    if (scope() !== owner) return;
+    $('restock-dialog').close();
+    $('merchant-feedback').textContent = status === 201 ? `已补货 ${data.quantity} 件。` : `已确认原补货 ${data.quantity} 件，未重复入库。`;
+    if (onMerchant()) renderMerchant();
+    refresh('products');
+  } catch (err) {
+    if (scope() !== owner || sessionChanged(err)) return;
+    if (['invalid_request', 'invalid_idempotency_key', 'merchant_product_not_found', 'merchant_flash_sale_product', 'idempotency_conflict'].includes(err.code)) {
+      saveRestock(slot, null);
+      input.readOnly = false;
+      button.textContent = '确认补货';
+      if (err.code === 'idempotency_conflict') {
+        $('restock-dialog').close();
+        $('merchant-feedback').textContent = '请求标识冲突；请核对刷新后的库存再补货。';
+        if (onMerchant()) renderMerchant();
+      } else {
+        feedback.textContent = message(err);
+      }
+    } else {
+      button.textContent = '重试本次补货';
+      feedback.textContent = `${message(err)} 请重试同一笔补货。`;
+    }
+  } finally {
+    delete form.dataset.saving;
+    button.disabled = false;
+  }
 });
 const carts = new Map();
 function cartState() {
@@ -863,6 +944,7 @@ async function initializeSession({ landing = false } = {}) {
   $('publish-form').reset();
   syncPublishFields();
   if ($('round-dialog').open) $('round-dialog').close();
+  if ($('restock-dialog').open) $('restock-dialog').close();
   $('merchant-info').textContent = '';
   if ($('detail').open) $('detail').close();
   if ($('checkout-cancel-dialog').open) $('checkout-cancel-dialog').close();

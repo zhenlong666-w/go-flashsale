@@ -11,7 +11,10 @@ import (
 )
 
 func (r *MySQL) CheckMerchantSchema(ctx context.Context) error {
-	return r.db.WithContext(ctx).Exec("SELECT merchant_id FROM products LIMIT 0").Error
+	if err := r.db.WithContext(ctx).Exec("SELECT merchant_id FROM products LIMIT 0").Error; err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Exec("SELECT sku_id, request_key, quantity, available_after FROM merchant_restocks LIMIT 0").Error
 }
 
 func (r *MySQL) PublishMerchantProduct(ctx context.Context, owner uint64, product order.Product, req order.MerchantRoundRequest) (order.Product, error) {
@@ -68,19 +71,22 @@ func merchantNotFound(err error) error {
 	return err
 }
 
-func (r *MySQL) OpenMerchantRound(ctx context.Context, owner uint64, sku string, req order.MerchantRoundRequest) (order.Campaign, error) {
-	// Products cannot change owner or sale type. Reject ineligible SKUs
-	// with a nonlocking read, without exposing their type to other stores.
-	// Keep this outside the transaction: its read view must not predate an
-	// earlier round opener that is still holding the inventory lock.
+// Ownership and sale type are immutable. Read them without taking product
+// locks or establishing a transaction snapshot before locking inventory.
+func (r *MySQL) merchantSaleType(ctx context.Context, owner uint64, sku string) (bool, error) {
 	var listing struct{ CampaignOnly bool }
 	err := r.db.WithContext(ctx).Table("products AS p").Select("i.campaign_only").
 		Joins("JOIN inventory AS i ON i.sku_id = p.sku_id").
 		Where("p.sku_id = ? AND p.merchant_id = ?", sku, owner).Take(&listing).Error
+	return listing.CampaignOnly, merchantNotFound(err)
+}
+
+func (r *MySQL) OpenMerchantRound(ctx context.Context, owner uint64, sku string, req order.MerchantRoundRequest) (order.Campaign, error) {
+	campaignOnly, err := r.merchantSaleType(ctx, owner, sku)
 	if err != nil {
-		return order.Campaign{}, merchantNotFound(err)
+		return order.Campaign{}, err
 	}
-	if !listing.CampaignOnly {
+	if !campaignOnly {
 		return order.Campaign{}, order.ErrMerchantRegularProduct
 	}
 	var campaign order.Campaign
@@ -118,6 +124,51 @@ func (r *MySQL) OpenMerchantRound(ctx context.Context, owner uint64, sku string,
 		return order.Campaign{}, err
 	}
 	return campaign, nil
+}
+
+func (r *MySQL) RestockMerchantProduct(ctx context.Context, owner uint64, sku string, quantity int64, key string) (order.RestockReceipt, bool, error) {
+	campaignOnly, err := r.merchantSaleType(ctx, owner, sku)
+	if err != nil {
+		return order.RestockReceipt{}, false, err
+	}
+	if campaignOnly {
+		return order.RestockReceipt{}, false, order.ErrMerchantFlashSaleProduct
+	}
+	var receipt order.RestockReceipt
+	var replay bool
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var stock order.Inventory
+		if err := tx.Table("inventory").Clauses(clause.Locking{Strength: "UPDATE"}).Where("sku_id = ?", sku).Take(&stock).Error; err != nil {
+			return merchantNotFound(err)
+		}
+		if stock.CampaignOnly {
+			return order.ErrMerchantFlashSaleProduct
+		}
+		// The first consistent read is after the inventory lock: a concurrent
+		// winner, whether from this process or another, is visible here.
+		err := tx.Table("merchant_restocks").Select("sku_id, quantity, available_after").
+			Where("sku_id = ? AND request_key = ?", sku, key).Take(&receipt).Error
+		switch {
+		case err == nil:
+			if receipt.Quantity != quantity {
+				return order.ErrIdempotencyConflict
+			}
+			replay = true
+			return nil
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		}
+		if err := tx.Exec("UPDATE inventory SET available = available + ? WHERE sku_id = ?", quantity, sku).Error; err != nil {
+			return err
+		}
+		receipt = order.RestockReceipt{SKUID: sku, Quantity: quantity, AvailableAfter: stock.Available + quantity}
+		return tx.Exec(`INSERT INTO merchant_restocks (sku_id, request_key, quantity, available_after)
+			VALUES (?, ?, ?, ?)`, sku, key, quantity, receipt.AvailableAfter).Error
+	})
+	if err != nil {
+		return order.RestockReceipt{}, false, err
+	}
+	return receipt, replay, nil
 }
 
 func (r *MySQL) MerchantProducts(ctx context.Context, owner uint64) ([]order.Product, error) {

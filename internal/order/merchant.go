@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	ErrMerchantProduct        = errors.New("merchant product not found")
-	ErrMerchantCampaign       = errors.New("another round is scheduled or still has reservations")
-	ErrMerchantRegularProduct = errors.New("regular product cannot open a flash sale round")
-	ErrMerchantLimit          = errors.New("merchant catalog limit reached")
+	ErrMerchantProduct          = errors.New("merchant product not found")
+	ErrMerchantCampaign         = errors.New("another round is scheduled or still has reservations")
+	ErrMerchantRegularProduct   = errors.New("regular product cannot open a flash sale round")
+	ErrMerchantFlashSaleProduct = errors.New("flash sale stock can only be added when opening a round")
+	ErrMerchantLimit            = errors.New("merchant catalog limit reached")
 )
 
 const MerchantProductLimit = 20
@@ -46,6 +47,12 @@ type MerchantProductRequest struct {
 	MerchantRoundRequest
 }
 
+type RestockReceipt struct {
+	SKUID          string `json:"sku_id" gorm:"column:sku_id"`
+	Quantity       int64  `json:"quantity"`
+	AvailableAfter int64  `json:"available_after"`
+}
+
 type MerchantOrder struct {
 	ID         uint64    `json:"id,string" gorm:"column:id"`
 	SKUID      string    `json:"sku_id" gorm:"column:sku_id"`
@@ -68,6 +75,7 @@ type MerchantCheckout struct {
 type MerchantRepository interface {
 	PublishMerchantProduct(context.Context, uint64, Product, MerchantRoundRequest) (Product, error)
 	OpenMerchantRound(context.Context, uint64, string, MerchantRoundRequest) (Campaign, error)
+	RestockMerchantProduct(context.Context, uint64, string, int64, string) (RestockReceipt, bool, error)
 	MerchantProducts(context.Context, uint64) ([]Product, error)
 	MerchantOrders(context.Context, uint64) ([]MerchantOrder, error)
 	MerchantCheckouts(context.Context, uint64) ([]MerchantCheckout, error)
@@ -120,6 +128,13 @@ func (s *MerchantService) OpenRound(ctx context.Context, owner uint64, sku strin
 		return Campaign{}, ErrInvalidOrder
 	}
 	return s.repo.OpenMerchantRound(ctx, owner, sku, req)
+}
+
+func (s *MerchantService) Restock(ctx context.Context, owner uint64, sku string, quantity int64, key string) (RestockReceipt, bool, error) {
+	if owner == 0 || !skuFormat.MatchString(sku) || quantity < 1 || quantity > 1000 || !requestKeyFormat.MatchString(key) {
+		return RestockReceipt{}, false, ErrInvalidOrder
+	}
+	return s.repo.RestockMerchantProduct(ctx, owner, sku, quantity, key)
 }
 
 func (s *MerchantService) Products(ctx context.Context, owner uint64) ([]Product, error) {

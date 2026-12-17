@@ -171,6 +171,15 @@
       <button type="submit" class="primary">确认开场</button>
     </form>
   </dialog>
+  <dialog id="restock-dialog" aria-labelledby="restock-title">
+    <form method="dialog" class="dialog-close"><button aria-label="关闭补货窗口">×</button></form>
+    <form id="restock-form" class="merchant-form detail-copy" method="post">
+      <h2 id="restock-title">普通商品补库存</h2><p id="restock-product" class="muted"></p>
+      <label>补货数量 <input name="quantity" type="number" min="1" max="1000" value="10" required></label>
+      <p id="restock-feedback" class="feedback" role="status"></p>
+      <button type="submit" class="primary">确认补货</button>
+    </form>
+  </dialog>
   <dialog id="checkout-cancel-dialog" aria-labelledby="checkout-cancel-title" aria-describedby="checkout-cancel-copy">
     <form method="dialog" class="detail-copy">
       <h2 id="checkout-cancel-title">取消普通订单</h2>

@@ -114,7 +114,7 @@ func run() error {
 	schemaErr := repo.CheckMerchantSchema(ctxSchema)
 	cancelSchema()
 	if schemaErr != nil {
-		return fmt.Errorf("merchant schema not ready: apply 006_accounts.sql and 008_merchant_storefront.sql in order: %w", schemaErr)
+		return fmt.Errorf("merchant schema not ready: apply missing 006_accounts.sql, 008_merchant_storefront.sql and 012_merchant_restock.sql in order: %w", schemaErr)
 	}
 	var accountStore *accounts.MySQL
 	if accountMode == "1" {
