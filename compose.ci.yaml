@@ -1,0 +1,16 @@
+services:
+  mysql:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  test:
+    # Keep the default in sync with go.mod and the Dockerfile build stage.
+    image: ${CI_GO_IMAGE:-golang:1.27.5-alpine3.25}
+    working_dir: /src
+    volumes:
+      - .:/src:ro
+    environment:
+      GOTOOLCHAIN: local
+      MYSQL_TEST_DSN: 'flashsale:flashsale_dev@tcp(mysql:3306)/flashsale?parseTime=true&timeout=3s'
+      REDIS_TEST_URL: 'redis://redis:6379/0'
+    command: [sh, -ec, 'go test -mod=readonly -count=1 ./...; go vet -mod=readonly ./...']

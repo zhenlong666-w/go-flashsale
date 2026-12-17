@@ -222,3 +222,14 @@
 **实际完成。** `TestLocalBurst` 新增 100 件库存、双实例 12 次/30 秒 Redis 共享窗口的对照组，保留原三组；按业务码分别统计售罄、本地槽忙、共享超额，并校验 Redis 的 `Retry-After`、MySQL 总订单/待确认订单数和库存。Redis 连接及随机键清理由原集成测试和压测共用，不修改生产入场策略。
 
 **验收结果。** Docker MySQL 8.4.11 + Redis 8.10.2 上完整跑三轮，本地槽位组每轮 3 单、96 次槽忙、1 次售罄；共享额度组每轮合计 12 单、88 次限流，库存恒为可售 88、预占 12，未出现槽忙或售罄。实测 P95 和测试限制写入 README。真实 MySQL / Redis 的 `go test -count=1 ./...`、`go vet ./...` 通过。提交：`test: compare local admission with shared Redis quota`。
+
+
+## 27. 用 GitHub Actions 跑真实 MySQL 和 Redis 验收
+
+**动手前审查。** 仓库已有真库 Go 集成测试和部署演练，但没有自动验收；只运行不带连接参数的 `go test` 会跳过真实数据库测试。开发 Compose 已负责按顺序加载 `db/init` 并提供探针，可以复用，不再维护第二份初始化脚本。
+
+**准备怎么做与验收。** 用独立 CI Compose 项目去掉 MySQL/Redis 主机端口映射，等空库初始化和 Redis 就绪后，在同一网络中运行 Go 测试与 `go vet`，失败时输出依赖日志，最后仅清理 CI 项目资源。GitHub Actions 对 `main` 的推送和 PR 自动执行，不用生产凭据、部署权限或演示卷。本机从空卷预演同一流程并核对开发、HTTPS 演练继续可用，推送后再检查远端实际结果。压测保持手动，不在共享 runner 上对延迟设阈值。
+
+**实际完成。** 加入 Compose CI 覆盖配置和 GitHub workflow：复用开发库初始化与探针，取消依赖端口映射，Go 容器挂载只读源码，两项真实连接参数始终注入；失败打印依赖日志，自动清理独立项目。workflow 只读取仓库，固定 checkout 版本提交，不持久化 checkout 凭据，不执行部署。
+
+**本机验收。** Docker 从新建 MySQL 卷跑完初始化，全量 Go 集成测试和 `go vet` 通过。两项数据依赖无主机端口，执行结束未留下 CI Docker 容器、网络或卷，开发和 HTTPS 演练容器仍健康。本机以 ECR Public 的同版 Go 镜像和缓存代理替代默认下载途径；远端运行结果另行核查。提交：`ci: run Go integration tests with MySQL and Redis`。

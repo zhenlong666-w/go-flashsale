@@ -291,6 +291,18 @@ go test -count=1 -v ./...
 - 两个独立的访客 Cookie 会话在不同实例提交同一幂等 Key，验证各自下单、跨实例可查本人订单、不能冒用身份或越权确认。
 - 用独立的 Redis 客户端连接两个 API 实例，验证共享额度、窗口到期恢复、订单确认不受影响，以及连接失败后幂等重放不重复扣库存。
 
+### GitHub 自动验收
+
+[Go CI](https://github.com/zhenlong666-w/go-flashsale/actions/workflows/ci.yml) 在推送到 `main` 或向它发起 PR 时运行。每次从空 MySQL 卷加载 `db/init`，和真实 Redis 一起通过健康检查后跑 `go test -mod=readonly -count=1 ./...` 及 `go vet -mod=readonly ./...`。不发布依赖端口，不向生产部署，也不使用生产凭据。
+
+本机可用 Docker Compose 复现。以下命令仅操作独立的 `flashsale-ci-local` 项目，最后一条删除的只是该项目的临时卷（不要将 `-p` 改为开发或演练项目名）：
+
+```powershell
+docker compose -p flashsale-ci-local -f compose.yaml -f compose.ci.yaml up -d --wait --wait-timeout 120 mysql redis
+docker compose -p flashsale-ci-local -f compose.yaml -f compose.ci.yaml run --rm --no-deps test
+docker compose -p flashsale-ci-local -f compose.yaml -f compose.ci.yaml down --volumes --remove-orphans
+```
+
 ## 本机压测
 
 沿用验收测试的 `MYSQL_TEST_DSN` 和 `REDIS_TEST_URL`（未设 Redis 时只跳过最后一组）。测试自己启动两个本机 HTTP 实例，各用独立 MySQL 连接池；Redis 场景还使用各自的 Redis 客户端、共享同一个临时额度键。每组通过 Go 的 goroutine 和起跑 channel 同时放行 100 个不同买家的请求，最后核对 MySQL 订单数及可售、预占库存，再清理临时数据。无需启动商城 API，也不会改演示商品库存。
