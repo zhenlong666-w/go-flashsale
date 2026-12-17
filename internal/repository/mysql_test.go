@@ -67,6 +67,9 @@ func TestMySQLReservation(t *testing.T) {
 		}
 		assertStock(t, db, skus[0], 0, 1)
 		assertOrderCount(t, db, buyer, 1)
+		if !t.Failed() {
+			t.Logf("two HTTP instances, one unit: created=%d, stock_unavailable=%d; DB has one order and one reserved unit", created, conflicts)
+		}
 	})
 
 	t.Run("second SKU shortage rolls back the first reservation", func(t *testing.T) {
